@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Cold-start parent: dark charcoal so the window never flashes white
+         before Compose draws. Compose owns the real theme (Test1Theme). -->
+    <style name="Theme.Test1" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorBackground">#FF101218</item>
+        <item name="android:statusBarColor">#FF101218</item>
+        <item name="android:navigationBarColor">#FF101218</item>
+    </style>
+</resources>

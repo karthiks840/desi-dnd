@@ -1,0 +1,657 @@
+package com.example.test1.ui.play
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import com.example.test1.data.image.ReadyImages
+import com.example.test1.data.local.entity.CharacterClass
+import com.example.test1.data.local.entity.NodeExit
+import com.example.test1.data.local.entity.Pathway
+import com.example.test1.data.local.entity.Player
+import com.example.test1.data.local.entity.Session
+import com.example.test1.data.local.entity.SessionPlayerCharacter
+import com.example.test1.data.local.entity.TurnHistory
+import com.example.test1.data.remote.SarvamConfig
+import com.example.test1.data.remote.SarvamException
+import com.example.test1.game.turn.TurnInput
+import com.example.test1.game.turn.TurnResult
+import com.example.test1.game.turn.TurnVerdict
+import com.example.test1.model.RuleType
+import com.example.test1.ui.AppGraph
+import com.example.test1.ui.voice.MediaRecorderPttRecorder
+import com.example.test1.ui.voice.NarrationAudioCache
+import com.example.test1.ui.voice.VoiceRecorder
+import com.example.test1.ui.voice.WavAudioPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** One hero card in the middle zone. */
+data class PlayerCardUi(
+    val playerId: Long,
+    val displayName: String,
+    val heroName: String,
+    val className: String,
+    val tagline: String,
+    val hp: Int,
+    val maxHp: Int,
+    val karma: Int,
+    val isAlive: Boolean,
+    val strength: Int,
+    val wisdom: Int,
+    val charisma: Int,
+    val abilityName: String,
+    val abilityDescription: String,
+    val abilityUsesLeft: Int,
+    /** UI-only avatar photo; never touches the DB schema. */
+    val avatar: Bitmap? = null,
+)
+
+/** A way forward, shown as prose in the Challenge tab — never a numbered menu. */
+data class ExitUi(
+    val id: Long,
+    val label: String,
+    val physicalCue: String,
+)
+
+/** One node on the Map tab. */
+data class MapNodeUi(
+    val id: Long,
+    val title: String,
+    val visited: Boolean,
+    val isCurrent: Boolean,
+    /** True once Gemini art for this node is on disk — draws the thumbnail. */
+    val artReady: Boolean = false,
+)
+
+/** The hazard card revealed after prism resolves an exit with a real rule. */
+data class HazardUi(
+    val label: String,
+    val description: String,
+    val ruleTypeName: String,
+    val statUsed: String?,
+    val targetValue: Int?,
+    val attemptsRequired: Int,
+)
+
+/** Dice widget state in the top zone. */
+data class DiceWidgetUi(
+    val summary: String,
+    val targetValue: Int?,
+)
+
+/** One replayable line in the "Echoes of the road" archive. */
+data class EchoUi(
+    val id: Long,
+    val turnNumber: Int?,
+    val text: String,
+    /** A blessed word (dharma, karma, fate…) marks the line with a ✦. */
+    val resonant: Boolean,
+    /** The planted easter-egg whisper — never a real turn. */
+    val secret: Boolean,
+)
+
+/** What is being spoken right now, for word-by-word highlighting. */
+data class NarrationPlaybackUi(
+    val clipId: Long,
+    val text: String,
+    /** Non-null when an archived echo (not the live narration) is replaying. */
+    val turnNumber: Int?,
+    val positionMs: Int,
+    val totalMs: Int,
+)
+
+/** Where the table is in the turn lifecycle. */
+sealed interface TurnPhase {
+    data object Idle : TurnPhase
+    data object Listening : TurnPhase
+    data object Processing : TurnPhase
+
+    data class Spoken(
+        val narration: String,
+        val subtitle: String,
+        val dice: DiceWidgetUi?,
+        val hazard: HazardUi?,
+        val turnNumber: Int? = null,
+    ) : TurnPhase
+
+    data class Reprompt(val message: String) : TurnPhase
+
+    data class Failed(val message: String, val fatal: Boolean) : TurnPhase
+}
+
+/** Everything the three zones draw. */
+data class PlayTableUiState(
+    val sessionName: String = "",
+    val sceneTitle: String = "",
+    val sceneDescription: String = "",
+    val exits: List<ExitUi> = emptyList(),
+    val cards: List<PlayerCardUi> = emptyList(),
+    val activePlayerId: Long? = null,
+    val phase: TurnPhase = TurnPhase.Idle,
+    val mapNodes: List<MapNodeUi> = emptyList(),
+    /** Story edges — drawn as curved trails on the Map tab. */
+    val pathways: List<Pathway> = emptyList(),
+    /** UI-only DM portrait (gallery pick). Never persisted. */
+    val dmPhoto: Bitmap? = null,
+    /** Word-by-word playback of the current narration (null when silent). */
+    val narrationPlayback: NarrationPlaybackUi? = null,
+    /** The archive: every past narration line, newest first, eggs included. */
+    val echoes: List<EchoUi> = emptyList(),
+    /** Story the session plays through — locates the scene-art cache. */
+    val storyId: Long? = null,
+    /** The node the hero stands on right now (null before the first turn). */
+    val currentNodeId: Long? = null,
+    /** Node ids with generated art on disk — drives the fade-in (see ReadyImages). */
+    val readyImageIds: Set<Long> = emptySet(),
+)
+
+/**
+ * The Play Table: one utterance in, one committed turn out.
+ *
+ * Zones (per the approved wireframe):
+ *  - TOP: Sutradhar narration + subtitle + dice result; the hazard rule
+ *    appears here ONLY when sarvam-prism resolved an exit whose
+ *    `ruleType != NONE` (exit rule, then its linked pathway rule).
+ *  - MIDDLE: player cards side by side; each card is that player's
+ *    push-to-talk (plus a typed fallback for silent tables).
+ *  - BOTTOM: focus panel with horizontal tabs (Challenge | Stats | Powers | Map).
+ *
+ * All math stays in Kotlin ([AppGraph.turnOrchestrator] → dice engine → one
+ * transaction); the LLM only narrates and routes. Avatars live in UI state
+ * only — the D1–D5 schemas are untouched.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayTableViewModel(
+    application: Application,
+    savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
+
+    private val sessionId: Long = checkNotNull(savedStateHandle[ARG_SESSION_ID])
+
+    private val database = AppGraph.database
+
+    private val recorder: VoiceRecorder = MediaRecorderPttRecorder(application)
+    private val audioPlayer = WavAudioPlayer()
+
+    /** Narration WAV cache (cacheDir only — the DB never holds audio). */
+    private val narrationCache = NarrationAudioCache(application)
+
+    /** Monotonic id per clip; ties [ActiveNarration] to the player's clip. */
+    private var clipCounter = 0L
+
+    /** Which narration text the current clip belongs to (null = silent). */
+    private data class ActiveNarration(
+        val clipId: Long,
+        val text: String,
+        val turnNumber: Int?,
+    )
+
+    private val _activeNarration = MutableStateFlow<ActiveNarration?>(null)
+
+    /** UI-only avatar photos (playerId → captured Bitmap). Never persisted. */
+    private val _avatars = MutableStateFlow<Map<Long, Bitmap>>(emptyMap())
+
+    /** UI-only DM portrait; null shows the animated placeholder face. */
+    private val _dmPhoto = MutableStateFlow<Bitmap?>(null)
+
+    /** Which card holds the table (pass-and-play speaker). */
+    private val _activePlayerId = MutableStateFlow<Long?>(null)
+
+    /** Typed fallback draft, kept here so it survives rotation. */
+    private val _typedDraft = MutableStateFlow("")
+
+    private val _phase = MutableStateFlow<TurnPhase>(TurnPhase.Idle)
+
+    private var recordingJob: Job? = null
+
+    val typedDraft: StateFlow<String> = _typedDraft.asStateFlow()
+
+    val uiState: StateFlow<PlayTableUiState> = buildUiState()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun buildUiState(): StateFlow<PlayTableUiState> {
+        // 1. Session + party rows → cards. Re-emits whenever HP, the playhead
+        //    or a seat changes.
+        val sessionAndParty: Flow<Pair<Session?, PlayTableUiState>> = combine(
+            database.sessionDao().observeById(sessionId),
+            database.playerInSessionDao().observePlayersInOrder(sessionId),
+            database.sessionPlayerCharacterDao().observeForSession(sessionId),
+            database.characterClassDao().observeAll(),
+        ) { session, players, heroes, classes ->
+            session to PlayTableUiState(
+                sessionName = session?.sessionName.orEmpty(),
+                cards = buildCards(players, heroes, classes),
+            )
+        }
+
+        // 2. The playhead splices in the live scene (title/description +
+        //    exits) and the Map tab (whole-story nodes, marked visited).
+        val withSceneAndMap: Flow<PlayTableUiState> = sessionAndParty.flatMapLatest { (session, base) ->
+            val currentNodeId = session?.currentNodeId
+            val storyId = session?.storyId
+
+            val scene: Flow<PlayTableUiState> = if (currentNodeId == null) {
+                flowOf(base.copy(storyId = storyId))
+            } else {
+                database.storyNodeDao().observeById(currentNodeId)
+                    .combine(database.nodeExitDao().observeExitsForNode(currentNodeId)) { node, exits ->
+                        base.copy(
+                            sceneTitle = node?.title.orEmpty(),
+                            sceneDescription = node?.sceneDescription.orEmpty(),
+                            exits = exits.map { ExitUi(it.id, it.label, it.physicalCue) },
+                            storyId = storyId,
+                            currentNodeId = currentNodeId,
+                        )
+                    }
+            }
+
+            val map: Flow<List<MapNodeUi>> = if (storyId == null) {
+                flowOf(emptyList())
+            } else {
+                database.storyNodeDao().observeAllByStory(storyId)
+                    .combine(database.turnHistoryDao().observeAll(sessionId)) { nodes, turns ->
+                        val visitedIds = turns.mapNotNull { it.nodeId }.toSet()
+                        nodes.map { node ->
+                            MapNodeUi(
+                                id = node.id,
+                                title = node.title,
+                                visited = node.id in visitedIds || node.id == currentNodeId,
+                                isCurrent = node.id == currentNodeId,
+                            )
+                        }
+                    }
+            }
+
+            val pathways: Flow<List<Pathway>> = if (storyId == null) {
+                flowOf(emptyList())
+            } else {
+                database.pathwayDao().observeAllForStory(storyId)
+            }
+
+            scene.combine(map) { state, mapNodes -> state.copy(mapNodes = mapNodes) }
+                .combine(pathways) { state, edges -> state.copy(pathways = edges) }
+        }
+
+        // 3. Avatars, active speaker and turn phase splice in last.
+        return withSceneAndMap
+            .combine(_avatars) { state, avatars ->
+                state.copy(cards = state.cards.map { it.copy(avatar = avatars[it.playerId]) })
+            }
+            .combine(_activePlayerId) { state, active ->
+                val aliveIds = state.cards.filter { it.isAlive }.map { it.playerId }
+                state.copy(activePlayerId = active ?: PlayTableLogic.firstSpeaker(aliveIds))
+            }
+            .combine(_phase) { state, phase ->
+                state.copy(phase = phase)
+            }
+            .combine(_dmPhoto) { state, photo ->
+                state.copy(dmPhoto = photo)
+            }
+            .combine(
+                // Narration playback: tie the active text to the player's
+                // live clip. (Top-level 2-flow combine; the clipId tie keeps
+                // a stale clip from ever highlighting the wrong line.)
+                combine(_activeNarration, audioPlayer.clip) { active, clip ->
+                    if (active == null || clip == null || active.clipId != clip.clipId) {
+                        null
+                    } else {
+                        NarrationPlaybackUi(
+                            clipId = clip.clipId,
+                            text = active.text,
+                            turnNumber = active.turnNumber,
+                            positionMs = clip.positionMs,
+                            totalMs = clip.totalMs,
+                        )
+                    }
+                },
+            ) { state, playback ->
+                state.copy(narrationPlayback = playback)
+            }
+            .combine(database.turnHistoryDao().observeAll(sessionId)) { state, turns ->
+                state.copy(echoes = buildEchoes(turns))
+            }
+            .combine(ReadyImages.readyNodeIds) { state, readyIds ->
+                // The moment a painting lands on disk, the Scene Banner and
+                // the Map thumbnail fade it in — no polling, no restart.
+                state.copy(
+                    readyImageIds = readyIds,
+                    mapNodes = state.mapNodes.map { node ->
+                        node.copy(artReady = readyIds.contains(node.id))
+                    },
+                )
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = PlayTableUiState(),
+            )
+    }
+
+    // -------------------------------------------------------------
+    // Push-to-talk (one utterance → one full turn)
+    // -------------------------------------------------------------
+
+    /** Press: begin capturing audio for [playerId]. */
+    fun startListening(playerId: Long) {
+        val phase = _phase.value
+        if (phase is TurnPhase.Processing || phase is TurnPhase.Listening) return
+        _activePlayerId.value = playerId
+        _phase.value = TurnPhase.Listening
+        recordingJob = viewModelScope.launch {
+            val started = recorder.start()
+            // Still the listening session? A drag-away cancel that landed
+            // mid-start makes start() fail too — that one is intentional, so
+            // only surface the failure while we're still listening.
+            if (!started && _phase.value is TurnPhase.Listening) {
+                _phase.value = TurnPhase.Reprompt(
+                    "The table's microphone balked — try again, or type your deed.",
+                )
+            }
+        }
+    }
+
+    /** Release: stop capturing and run the full turn pipeline. */
+    fun stopListening() {
+        val job = recordingJob
+        recordingJob = null
+        viewModelScope.launch {
+            job?.join()
+            val audio = recorder.stopAndReturnAudio()
+            if (audio.isEmpty()) {
+                _phase.value = TurnPhase.Reprompt(
+                    "Silence, traveler. Hold the card and speak — or type your deed.",
+                )
+                return@launch
+            }
+            runTurn(TurnInput(sessionId, _activePlayerId.value ?: 0L, audio))
+        }
+    }
+
+    fun cancelListening() {
+        recordingJob = null
+        recorder.cancel()
+        if (_phase.value is TurnPhase.Listening) _phase.value = TurnPhase.Idle
+    }
+
+    override fun onCleared() {
+        // Never leave the mic hot if the table is destroyed mid-utterance:
+        // drop any in-flight start, then stop/cancel whatever was adopted.
+        recordingJob?.cancel()
+        recordingJob = null
+        recorder.cancel()
+        // And never leave narration audio playing into a dead screen.
+        audioPlayer.stop()
+        super.onCleared()
+    }
+
+    /** Typed fallback: same pipeline, STT hop skipped. */
+    fun submitTypedAction(playerId: Long) {
+        val text = _typedDraft.value.trim()
+        if (text.isEmpty() || _phase.value is TurnPhase.Processing) return
+        _typedDraft.value = ""
+        _activePlayerId.value = playerId
+        viewModelScope.launch {
+            runTurn(
+                TurnInput(
+                    sessionId = sessionId,
+                    playerId = playerId,
+                    audioBytes = ByteArray(0),
+                    prefilledTranscript = text,
+                ),
+            )
+        }
+    }
+
+    fun onTypedDraftChange(text: String) {
+        _typedDraft.value = text
+    }
+
+    // -------------------------------------------------------------
+    // Narration replay ("echoes of the road")
+    // -------------------------------------------------------------
+
+    /**
+     * Replay any narration line — the live one or an archived echo. Cached
+     * audio plays instantly; a cache miss re-synthesizes once and stores the
+     * result, so later replays of the same line are free.
+     */
+    fun replayNarration(text: String, turnNumber: Int? = null) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val wav = narrationCache.load(SarvamConfig.NARRATOR_SPEAKER, trimmed)
+                ?: synthesize(trimmed) ?: return@launch
+            val clipId = ++clipCounter
+            _activeNarration.value = ActiveNarration(clipId, trimmed, turnNumber)
+            narrationCache.store(SarvamConfig.NARRATOR_SPEAKER, trimmed, wav)
+            audioPlayer.play(clipId, wav)
+        }
+    }
+
+    /** On-demand TTS for an uncached echo; null on any API failure. */
+    private suspend fun synthesize(text: String): ByteArray? {
+        val languageCode = database.sessionDao().getById(sessionId)?.languageCode ?: return null
+        return try {
+            AppGraph.sarvamApi.synthesize(text, languageCode, SarvamConfig.NARRATOR_SPEAKER)
+        } catch (_: SarvamException) {
+            null
+        }
+    }
+
+    /**
+     * The "Echoes of the road" archive: every persisted narration line,
+     * newest first, plus the planted easter-egg whisper once the session
+     * has outlived [PlayTableLogic.SECRET_ECHO_TURN] turns.
+     */
+    private fun buildEchoes(turns: List<TurnHistory>): List<EchoUi> {
+        val echoes = turns.asReversed().mapNotNull { turn ->
+            val text = turn.dmNarration?.trim().orEmpty()
+            if (text.isEmpty()) return@mapNotNull null
+            EchoUi(
+                id = turn.id,
+                turnNumber = turn.turnNumber,
+                text = text,
+                resonant = PlayTableLogic.isResonant(text),
+                secret = false,
+            )
+        }
+        val secret = PlayTableLogic.secretEchoFor(turns.maxOfOrNull { it.turnNumber } ?: 0)
+            ?.let { EchoUi(id = -1L, turnNumber = null, text = it, resonant = true, secret = true) }
+        return if (secret != null) listOf(secret) + echoes else echoes
+    }
+
+    // -------------------------------------------------------------
+    // Avatars (UI-only; D1–D5 schemas stay untouched)
+    // -------------------------------------------------------------
+
+    fun setAvatar(playerId: Long, bitmap: Bitmap) {
+        _avatars.value = _avatars.value + (playerId to bitmap)
+    }
+
+    /** [uri] null clears the portrait back to the animated placeholder face. */
+    fun setDmPhoto(uri: Uri?) {
+        if (uri == null) {
+            _dmPhoto.value = null
+            return
+        }
+        viewModelScope.launch {
+            _dmPhoto.value = withContext(Dispatchers.IO) { decodePortrait(uri) }
+        }
+    }
+
+    /** Sampled decode so a huge gallery photo can't OOM the table. */
+    private fun decodePortrait(uri: Uri): Bitmap? = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > DM_PORTRAIT_MAX_SIDE) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }.getOrNull()
+
+    // -------------------------------------------------------------
+    // Turn execution
+    // -------------------------------------------------------------
+
+    private suspend fun runTurn(input: TurnInput) {
+        _phase.value = TurnPhase.Processing
+        when (val result = AppGraph.turnOrchestrator.runTurn(input)) {
+            is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
+
+            is TurnResult.Failed -> _phase.value = TurnPhase.Failed(
+                message = result.message,
+                fatal = result.cause is SarvamException.MissingApiKeyException ||
+                    result.cause is SarvamException.InvalidApiKeyException ||
+                    result.cause is SarvamException.InsufficientQuotaException,
+            )
+
+            is TurnResult.Spoken -> onSpoken(result)
+        }
+    }
+
+    private suspend fun onSpoken(result: TurnResult.Spoken) {
+        // Voice the committed narration; a TTS failure leaves audio null but
+        // the text is already on the board. The audio is cached, so replaying
+        // this line later ("echoes of the road") costs zero API calls.
+        result.audio?.let { audio ->
+            val clipId = ++clipCounter
+            _activeNarration.value = ActiveNarration(clipId, result.narration, result.turnNumber)
+            audioPlayer.play(clipId, audio)
+            narrationCache.store(SarvamConfig.NARRATOR_SPEAKER, result.narration, audio)
+        }
+
+        // The hazard rule is revealed ONLY here, and only when prism resolved
+        // an exit whose ruleType != NONE (exit rule, then its linked pathway).
+        val hazard = if (result.verdict != TurnVerdict.INVESTIGATED) {
+            revealHazardForLatestTurn()
+        } else {
+            null
+        }
+
+        _phase.value = TurnPhase.Spoken(
+            narration = result.narration,
+            subtitle = PlayTableLogic.subtitleFor(result.narration),
+            dice = result.diceRollSummary?.let { DiceWidgetUi(it, targetValue = null) },
+            hazard = hazard,
+            turnNumber = result.turnNumber,
+        )
+
+        // Pass-and-play: the next living speaker takes the table.
+        val heroes = database.sessionPlayerCharacterDao().getForSession(sessionId)
+        _activePlayerId.value = PlayTableLogic.nextSpeaker(
+            _activePlayerId.value,
+            heroes.filter { it.isAlive }.map { it.playerId },
+        )
+    }
+
+    /**
+     * Reads the just-committed turn row and walks its matched exit: if the
+     * exit (or its linked pathway) carried a real rule, surface it; otherwise
+     * no hazard card ever appears.
+     */
+    private suspend fun revealHazardForLatestTurn(): HazardUi? {
+        val latest = database.turnHistoryDao().getRecentTurns(sessionId, limit = 1).firstOrNull()
+        val exitId = latest?.matchedExitId ?: return null
+        val exit: NodeExit = database.nodeExitDao().getById(exitId) ?: return null
+
+        val pathway: Pathway? = database.pathwayDao().getByExitId(exitId)
+        // Linked pathway rule wins over the exit's own rule when it's real.
+        val effectiveRuleType = PlayTableLogic.hazardRuleType(exit.ruleType, pathway?.ruleType)
+            ?: return null
+
+        val rule: Any = if (pathway != null && effectiveRuleType == pathway.ruleType) pathway else exit
+        val obstacleId = when (rule) {
+            is Pathway -> rule.obstacleId
+            else -> exit.obstacleId
+        }
+        val description = obstacleId?.let { database.obstacleDao().getById(it)?.description }.orEmpty()
+
+        return when (rule) {
+            is Pathway -> hazardFrom(
+                exit.label, description, rule.ruleType,
+                rule.statUsed?.name, rule.targetValue, rule.attemptsRequired,
+            )
+            is NodeExit -> hazardFrom(
+                exit.label, description, rule.ruleType,
+                rule.statUsed?.name, rule.targetValue, rule.attemptsRequired,
+            )
+            else -> null
+        }
+    }
+
+    private fun hazardFrom(
+        label: String,
+        description: String,
+        ruleType: RuleType,
+        statUsed: String?,
+        targetValue: Int?,
+        attemptsRequired: Int,
+    ) = HazardUi(
+        label = label.ifBlank { "A hazard bars the way" },
+        description = description,
+        ruleTypeName = ruleType.name.lowercase().replace('_', ' '),
+        statUsed = statUsed?.lowercase(),
+        targetValue = targetValue,
+        attemptsRequired = attemptsRequired,
+        )
+
+    // -------------------------------------------------------------
+    // State assembly helpers
+    // -------------------------------------------------------------
+
+    private fun buildCards(
+        players: List<Player>,
+        heroes: List<SessionPlayerCharacter>,
+        classes: List<CharacterClass>,
+    ): List<PlayerCardUi> {
+        val heroByPlayer = heroes.associateBy { it.playerId }
+        val classById = classes.associateBy { it.id }
+        return players.mapNotNull { player ->
+            val hero = heroByPlayer[player.id] ?: return@mapNotNull null
+            val klass: CharacterClass? = classById[hero.characterId]
+            PlayerCardUi(
+                playerId = player.id,
+                displayName = player.displayName,
+                heroName = hero.heroName,
+                className = klass?.className.orEmpty(),
+                tagline = klass?.description.orEmpty(),
+                hp = hero.hp,
+                maxHp = hero.maxHp,
+                karma = hero.karma,
+                isAlive = hero.isAlive,
+                strength = hero.strength,
+                wisdom = hero.wisdom,
+                charisma = hero.charisma,
+                abilityName = klass?.abilityName.orEmpty(),
+                abilityDescription = klass?.abilityDescription.orEmpty(),
+                abilityUsesLeft = hero.abilityUsesLeft,
+            )
+        }
+    }
+
+    companion object {
+        const val ARG_SESSION_ID = "sessionId"
+
+        /** Longest side kept when decoding the DM portrait (display is ~72dp). */
+        private const val DM_PORTRAIT_MAX_SIDE = 512
+    }
+}

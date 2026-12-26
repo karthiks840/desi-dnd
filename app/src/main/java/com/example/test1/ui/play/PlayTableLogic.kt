@@ -1,0 +1,95 @@
+package com.example.test1.ui.play
+
+import com.example.test1.model.RuleType
+
+/**
+ * Pure, UI-agnostic helpers for the Play Table, unit-testable without
+ * Android or Room.
+ */
+object PlayTableLogic {
+
+    /**
+     * The effective rule behind a matched exit, or null when no hazard card
+     * should appear. An exit with [RuleType.NONE] never reveals a hazard;
+     * otherwise its linked pathway's rule wins when that pathway exists and
+     * carries a real rule of its own (the linked-pathway rule), else the
+     * exit's own rule applies.
+     */
+    fun hazardRuleType(exitRuleType: RuleType, pathwayRuleType: RuleType?): RuleType? {
+        if (exitRuleType == RuleType.NONE) return null
+        return if (pathwayRuleType != null && pathwayRuleType != RuleType.NONE) {
+            pathwayRuleType
+        } else {
+            exitRuleType
+        }
+    }
+
+    /**
+     * Compact English subtitle line under the narration text: the first
+     * sentence, trimmed to [maxChars]. The narration model writes short
+     * in-fiction prose; surfacing its opening line keeps the subtitle
+     * readable while the Sutradhar keeps speaking.
+     */
+    fun subtitleFor(narration: String, maxChars: Int = 110): String {
+        val trimmed = narration.trim()
+        if (trimmed.isEmpty()) return ""
+        val sentenceEnd = trimmed.indexOfFirst { it == '.' || it == '!' || it == '?' }
+        val firstSentence = if (sentenceEnd in 1 until trimmed.length) {
+            trimmed.substring(0, sentenceEnd + 1)
+        } else {
+            trimmed
+        }
+        return if (firstSentence.length <= maxChars) {
+            firstSentence
+        } else {
+            firstSentence.take(maxChars - 1).trimEnd() + "…"
+        }
+    }
+
+    /**
+     * Pass-and-play rotation: the next speaker after [currentPlayerId] among
+     * [alivePlayerIds] (seat order), wrapping around. Unknown or dead current
+     * players hand the table to the first living one. Returns null when the
+     * party is empty.
+     */
+    fun nextSpeaker(currentPlayerId: Long?, alivePlayerIds: List<Long>): Long? {
+        if (alivePlayerIds.isEmpty()) return null
+        val currentIndex = alivePlayerIds.indexOf(currentPlayerId)
+        val nextIndex = if (currentIndex < 0) 0 else (currentIndex + 1) % alivePlayerIds.size
+        return alivePlayerIds[nextIndex]
+    }
+
+    /** The first living player, used to seed the table. */
+    fun firstSpeaker(alivePlayerIds: List<Long>): Long? = alivePlayerIds.firstOrNull()
+
+    // ------------------------------------------------------- echoes & eggs
+
+    /**
+     * Easter-egg trail: a narration line "resonates" when it carries one of
+     * the words the old storytellers consider blessed. Resonant echoes are
+     * marked with a ✦ in the archive so curious players can find them.
+     */
+    private val ResonancePattern = Regex(
+        "\\b(dharma|karma|fate|destiny|providence|cosmic|sacred|eternal|om)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isResonant(narration: String): Boolean = ResonancePattern.containsMatchIn(narration)
+
+    /**
+     * The planted easter egg: once the session has outlived
+     * [SECRET_ECHO_TURN] turns, the archive itself whispers a hidden line.
+     * Pure Kotlin — no API call, no LLM; the egg is found by playing,
+     * not by asking.
+     */
+    const val SECRET_ECHO_TURN = 7
+
+    fun secretEchoFor(maxTurnNumber: Int): String? =
+        if (maxTurnNumber >= SECRET_ECHO_TURN) {
+            "The dice box remembers turn seven: a sigil glimmers for whoever " +
+                "listens twice. Replay an echo beneath its light, and the " +
+                "sigil will remember your name."
+        } else {
+            null
+        }
+}
