@@ -120,7 +120,7 @@ class WavAudioPlayer {
         _clip.value = null
     }
 
-    private data class Pcm(val data: ByteArray, val sampleRate: Int)
+    internal data class Pcm(val data: ByteArray, val sampleRate: Int)
 
     /**
      * Minimal RIFF/WAVE reader: locate the `fmt ` chunk (sample rate) and the
@@ -128,7 +128,7 @@ class WavAudioPlayer {
      * bulbul normally returns plain WAV, but we never let a parse failure
      * break the turn (the narration text is already on screen).
      */
-    private fun parsePcm(wav: ByteArray): Pcm? {
+    internal fun parsePcm(wav: ByteArray): Pcm? {
         if (wav.size < 44) return null
         val buffer = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
         fun tag(offset: Int): String = String(wav, offset, 4, Charsets.US_ASCII)
@@ -142,7 +142,10 @@ class WavAudioPlayer {
             val chunkTag = tag(offset)
             val chunkSize = buffer.getInt(offset + 4)
             when (chunkTag) {
-                "fmt " -> sampleRate = buffer.getInt(offset + 12 + 4)
+                // fmt chunk, relative to its tag: +8 format tag, +10 channels,
+                // +12 sample rate (4 bytes), +16 byte rate. Read the rate, not
+                // the rate-in-bytes — off by 4 here played clips 2x fast.
+                "fmt " -> sampleRate = buffer.getInt(offset + 12)
                 "data" -> {
                     dataStart = offset + 8
                     dataLength = chunkSize

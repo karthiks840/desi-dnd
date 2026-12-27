@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.test1.R
+import com.example.test1.ui.model.DiceRollRecord
 import kotlin.math.round
 import kotlin.random.Random
 import kotlinx.coroutines.coroutineScope
@@ -305,6 +306,7 @@ private fun NarrationZone(
                 storyId = state.storyId,
                 nodeId = state.currentNodeId,
                 artReady = state.currentNodeId?.let { state.readyImageIds.contains(it) } == true,
+                responseArtKey = state.responseArtKey,
             )
 
             Row(
@@ -414,8 +416,7 @@ private fun NarrationZone(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                // The explicit replay cue: speaker icon + label +
-                                // waveform that breathes while the clip plays.
+                                // The explicit replay cue: replay icon + label.
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -426,30 +427,32 @@ private fun NarrationZone(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            painter = painterResource(R.drawable.ic_speaker),
+                                            painter = painterResource(R.drawable.ic_replay),
                                             contentDescription = "Replay narration",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
-                                    Column(
+                                    Text(
+                                        playback?.turnNumber?.let { "An echo from turn $it — tap to hear it again" }
+                                            ?: "Replay narration (tap to hear)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontStyle = FontStyle.Italic,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            playback?.turnNumber?.let { "An echo from turn $it — tap to hear it again" }
-                                                ?: "Replay narration (tap to hear)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontStyle = FontStyle.Italic,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        WaveformBars(active = playback != null)
-                                    }
+                                    )
                                 }
-                                phase.dice?.let { dice ->
-                                    DiceWidget(dice)
+                                // The round's retained roll: the two genuine
+                                // faces stay readable through the verdict —
+                                // and the crest toggle collapses/re-opens the
+                                // card — until the next turn begins.
+                                state.lastRoll?.let { roll ->
+                                    RetainedRollCard(
+                                        roll = roll,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
                                 phase.hazard?.let { hazard ->
                                     HazardCard(hazard)
@@ -1117,11 +1120,23 @@ private fun TumbleDie(
     }
 }
 
+/**
+ * The round's retained roll — the dice block that survives the verdict.
+ * Two static physical dice (the genuine faces exactly as they settled —
+ * the dice honesty rule holds for the record too: nothing re-rolls here),
+ * the check line beneath them, and a crest toggle that collapses the card
+ * down to its one-line summary and back. Keyed on the challenge id, so a
+ * fresh roll always arrives expanded.
+ */
 @Composable
-private fun DiceWidget(dice: DiceWidgetUi) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
+private fun RetainedRollCard(
+    roll: DiceRollRecord,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable(roll.challengeId) { mutableStateOf(true) }
+    val (faceA, faceB) = roll.faces
+    Column(
+        modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(
@@ -1130,23 +1145,74 @@ private fun DiceWidget(dice: DiceWidgetUi) {
                 shape = RoundedCornerShape(10.dp),
             )
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_d20),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(dice.summary, style = MaterialTheme.typography.bodyMedium)
-        dice.targetValue?.let { target ->
-            Text(
-                "target $target",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_d20),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
             )
+            Text(
+                "${roll.statLabel} check vs ${roll.targetValue}",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.size(32.dp),
+            ) {
+                Text(
+                    if (expanded) "▾" else "▸",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (expanded) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // The settled faces, at rest — no tumble state, no re-roll.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TumbleDie(
+                        face = faceA,
+                        rotation = 0f,
+                        drift = Offset.Zero,
+                        hop = 0f,
+                    )
+                    TumbleDie(
+                        face = faceB,
+                        rotation = 0f,
+                        drift = Offset.Zero,
+                        hop = 0f,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "$faceA + $faceB = ${faceA + faceB}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "+ ${roll.statLabel} ${roll.statValue} = ${roll.total}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "vs target ${roll.targetValue}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

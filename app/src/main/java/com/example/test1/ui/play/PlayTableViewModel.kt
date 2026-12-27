@@ -4,10 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.test1.data.image.ReadyImages
+import com.example.test1.data.image.ReadyResponseArt
+import com.example.test1.data.image.ResponseImageCache
 import com.example.test1.data.local.entity.CharacterClass
 import com.example.test1.data.local.entity.NodeExit
 import com.example.test1.data.local.entity.Pathway
@@ -15,6 +18,7 @@ import com.example.test1.data.local.entity.Player
 import com.example.test1.data.local.entity.Session
 import com.example.test1.data.local.entity.SessionPlayerCharacter
 import com.example.test1.data.local.entity.TurnHistory
+import com.example.test1.data.remote.GeminiImageClient
 import com.example.test1.data.remote.SarvamConfig
 import com.example.test1.data.remote.SarvamException
 import com.example.test1.game.turn.RollStage
@@ -23,10 +27,12 @@ import com.example.test1.game.turn.TurnResult
 import com.example.test1.game.turn.TurnVerdict
 import com.example.test1.model.RuleType
 import com.example.test1.ui.AppGraph
+import com.example.test1.ui.model.DiceRollRecord
 import com.example.test1.ui.voice.MediaRecorderPttRecorder
 import com.example.test1.ui.voice.NarrationAudioCache
 import com.example.test1.ui.voice.VoiceRecorder
 import com.example.test1.ui.voice.WavAudioPlayer
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -176,6 +182,16 @@ data class PlayTableUiState(
     val currentNodeId: Long? = null,
     /** Node ids with generated art on disk — drives the fade-in (see ReadyImages). */
     val readyImageIds: Set<Long> = emptySet(),
+    /**
+     * The round's retained dice roll — the settled faces stay readable
+     * through the verdict (null before any roll, and from the next turn on).
+     */
+    val lastRoll: DiceRollRecord? = null,
+    /**
+     * Cache key of the Gemini art generated for THIS DM response (null
+     * until it lands on disk) — the Scene Banner's top art tier.
+     */
+    val responseArtKey: String? = null,
 )
 
 /**
@@ -226,6 +242,15 @@ class PlayTableViewModel(
 
     /** UI-only DM portrait; null shows the animated placeholder face. */
     private val _dmPhoto = MutableStateFlow<Bitmap?>(null)
+
+    /**
+     * The round's retained dice roll — the genuine faces exactly as they
+     * settled, plus what they were rolled against. Stays on the board after
+     * the verdict lands (and the toggle icon re-opens it any time) until the
+     * next turn begins. The turn number is only filled in [onSpoken]: it is
+     * assigned inside the turn transaction, after the roll.
+     */
+    private val _lastRoll = MutableStateFlow<DiceRollRecord?>(null)
 
     /** Which card holds the table (pass-and-play speaker). */
     private val _activePlayerId = MutableStateFlow<Long?>(null)
@@ -352,6 +377,18 @@ class PlayTableViewModel(
                         node.copy(artReady = readyIds.contains(node.id))
                     },
                 )
+            }
+            .combine(ReadyResponseArt.readyKeys) { state, readyKeys ->
+                // Response art for THIS DM response — a fresh painting every
+                // turn — fades into the banner the moment its file lands.
+                val turn = (state.phase as? TurnPhase.Spoken)?.turnNumber
+                val key = turn?.let { ResponseImageCache.key(sessionId, it) }
+                state.copy(responseArtKey = key?.takeIf { it in readyKeys })
+            }
+            .combine(_lastRoll) { state, roll ->
+                // The round's retained roll — survives the verdict so the
+                // table can still read what it rolled.
+                state.copy(lastRoll = roll)
             }
             .stateIn(
                 scope = viewModelScope,
@@ -537,6 +574,8 @@ class PlayTableViewModel(
     // -------------------------------------------------------------
 
     private suspend fun runTurn(input: TurnInput) {
+        // A new turn begins: the previous round's retained roll dies with it.
+        _lastRoll.value = null
         _phase.value = TurnPhase.Processing
         when (val result = AppGraph.turnOrchestrator.runTurn(input)) {
             is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
@@ -591,6 +630,18 @@ class PlayTableViewModel(
     fun onDiceSettled(dice: List<Int>) {
         val phase = _phase.value
         if (phase !is TurnPhase.AwaitingRoll) return
+        // Retain exactly the faces shown — the retained display never
+        // re-rolls (the dice honesty rule holds for the record too).
+        if (dice.size == 2) {
+            _lastRoll.value = DiceRollRecord(
+                turnNumber = null,
+                challengeId = phase.challengeId,
+                statLabel = phase.statLabel,
+                statValue = phase.statValue,
+                faces = dice[0] to dice[1],
+                targetValue = phase.targetValue,
+            )
+        }
         _phase.value = TurnPhase.Processing
         viewModelScope.launch {
             when (val result = AppGraph.turnOrchestrator.resolveRoll(phase.challengeId, dice)) {
@@ -612,6 +663,15 @@ class PlayTableViewModel(
             audioPlayer.play(clipId, audio)
             narrationCache.store(SarvamConfig.NARRATOR_SPEAKER, result.narration, audio)
         }
+
+        // Finalize the retained roll with the turn it belongs to — the turn
+        // number is assigned inside the turn transaction, so only known now.
+        _lastRoll.value = _lastRoll.value?.copy(turnNumber = result.turnNumber)
+
+        // Banner art for THIS response: cache first, Gemini on a miss —
+        // entirely in the background. Narration and TTS never wait for it,
+        // and any failure leaves the banner on its node art / gradient.
+        generateResponseArt(result.turnNumber, result.narration)
 
         // The hazard rule is revealed ONLY here, and only when prism resolved
         // an exit whose ruleType != NONE (exit rule, then its linked pathway).
@@ -635,6 +695,36 @@ class PlayTableViewModel(
             _activePlayerId.value,
             heroes.filter { it.isAlive }.map { it.playerId },
         )
+    }
+
+    /**
+     * Per-response banner art for the committed turn: check the disk cache
+     * first, and on a miss ask Gemini for a painting of the narration
+     * excerpt, then cache it and publish the key so the Scene Banner fades
+     * it in. Pure garnish — every failure is swallowed and the banner simply
+     * keeps whatever tier it already has; the table never waits for this.
+     */
+    private fun generateResponseArt(turnNumber: Int?, narration: String) {
+        if (turnNumber == null) return
+        val key = ResponseImageCache.key(sessionId, turnNumber)
+        viewModelScope.launch {
+            try {
+                if (AppGraph.responseImageCache.hasCached(key)) return@launch
+                val excerpt = narration.trim().take(RESPONSE_ART_PROMPT_CHARS)
+                if (excerpt.isEmpty()) return@launch
+                val bytes = AppGraph.geminiImageClient.generateImage(
+                    GeminiImageClient.PROMPT_PREFIX + excerpt,
+                )
+                AppGraph.responseImageCache.write(key, bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Garnish only — never surface, never block the table — but
+                // leave a diagnostic line so a blocked key or an outage is
+                // visible in logcat instead of silent.
+                Log.w(TAG, "Response art for turn $turnNumber failed: ${e.message}")
+            }
+        }
     }
 
     /**
@@ -723,9 +813,17 @@ class PlayTableViewModel(
     }
 
     companion object {
+        private const val TAG = "PlayTableViewModel"
+
         const val ARG_SESSION_ID = "sessionId"
 
         /** Longest side kept when decoding the DM portrait (display is ~72dp). */
         private const val DM_PORTRAIT_MAX_SIDE = 512
+
+        /**
+         * Narration excerpt length fed to the response-art prompt — enough
+         * scene for the painting, short enough to keep the call cheap.
+         */
+        private const val RESPONSE_ART_PROMPT_CHARS = 600
     }
 }

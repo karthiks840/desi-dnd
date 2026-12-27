@@ -2,6 +2,7 @@ package com.example.test1
 
 import android.app.Application
 import android.util.Log
+import com.example.test1.data.image.ResponseImageCache
 import com.example.test1.data.image.StoryImageCache
 import com.example.test1.data.local.AppDatabase
 import com.example.test1.data.local.seed.DemoContentSeeder
@@ -40,6 +41,9 @@ class DharmaDiceApp : Application() {
     /** On-disk cache for Gemini-generated scene art (see [StoryImageCache]). */
     val imageCache: StoryImageCache by lazy { StoryImageCache.forContext(this) }
 
+    /** On-disk cache for per-response banner art (see [ResponseImageCache]). */
+    val responseImageCache: ResponseImageCache by lazy { ResponseImageCache.forContext(this) }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -48,6 +52,7 @@ class DharmaDiceApp : Application() {
         // Re-publish every art file already on disk so a cold start re-lights
         // the table immediately, without re-checking the API.
         appScope.launch { imageCache.refreshReadyNodeIds() }
+        appScope.launch { responseImageCache.refreshReadyKeys() }
         appScope.launch { generationWorkerLoop() }
     }
 

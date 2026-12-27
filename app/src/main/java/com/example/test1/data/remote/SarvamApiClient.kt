@@ -1,5 +1,6 @@
 package com.example.test1.data.remote
 
+import android.util.Log
 import com.example.test1.BuildConfig
 import com.example.test1.data.remote.dto.ChatCompletionRequest
 import com.example.test1.data.remote.dto.ChatCompletionResponse
@@ -47,6 +48,8 @@ class SarvamApiClient(
 
     /** Convenience factory for production wiring (uses the shared client). */
     companion object {
+        private const val TAG = "SarvamApiClient"
+
         fun create(apiKey: String = BuildConfig.SARVAM_API_KEY): SarvamApiClient =
             SarvamApiClient(SarvamHttpClientFactory.shared(), apiKey)
     }
@@ -227,6 +230,22 @@ class SarvamApiClient(
             pace = pace,
             temperature = temperature,
         )
+        Log.i(TAG, "TTS request object: $request")
+        if (BuildConfig.DEBUG) {
+            // Raw wire dump for voice debugging: every parameter the API
+            // actually receives, with the narration text truncated so
+            // logcat stays readable. Compare against a standalone script's
+            // payload when a voice sounds different from the app's.
+            val preview = request.copy(
+                text = text.take(60) +
+                    if (text.length > 60) "…(+${text.length - 60} chars)" else "",
+            )
+            Log.i(
+                TAG,
+                "TTS → POST ${SarvamConfig.BASE_URL}${SarvamConfig.PATH_TEXT_TO_SPEECH} " +
+                    "body=${SarvamHttpClientFactory.json.encodeToString(preview)}",
+            )
+        }
         val response = postJson(SarvamConfig.PATH_TEXT_TO_SPEECH, request)
         val parsed = decodeJson<TtsResponse>(response, "text-to-speech")
 

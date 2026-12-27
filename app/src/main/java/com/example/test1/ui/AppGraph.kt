@@ -1,7 +1,9 @@
 package com.example.test1.ui
 
+import com.example.test1.data.image.ResponseImageCache
 import com.example.test1.data.image.StoryImageCache
 import com.example.test1.data.local.AppDatabase
+import com.example.test1.data.remote.GeminiImageClient
 import com.example.test1.data.remote.SarvamApiClient
 import com.example.test1.data.repository.RoomTurnStore
 import com.example.test1.data.repository.SessionRepository
@@ -31,6 +33,15 @@ object AppGraph {
 
     /** Scene-art disk cache; UI reads generated paintings through this. */
     lateinit var imageCache: StoryImageCache
+
+    /** Per-response banner-art disk cache; UI reads through this. */
+    lateinit var responseImageCache: ResponseImageCache
+
+    /**
+     * Gemini image client for the per-response banner art. Lazy so a missing
+     * `GEMINI_API_KEY` only fails art generation — the table never blocks.
+     */
+    val geminiImageClient: GeminiImageClient by lazy { GeminiImageClient.create() }
 
     val storyRepository: StoryRepository by lazy { StoryRepository(database) }
 

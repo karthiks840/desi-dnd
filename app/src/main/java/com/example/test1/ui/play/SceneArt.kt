@@ -2,25 +2,18 @@ package com.example.test1.ui.play
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +40,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.test1.ui.AppGraph
 import com.example.test1.ui.theme.Gold
-import com.example.test1.ui.theme.GoldDeep
 import com.example.test1.ui.theme.Slate
 import com.example.test1.ui.theme.SlateLight
 import kotlinx.coroutines.Dispatchers
@@ -101,11 +93,15 @@ private fun slotGradient(dark: Color = Slate, light: Color = SlateLight): Brush 
 )
 
 /**
- * The wide scene banner under the title bar. Three art tiers, best first:
- *  1. the Gemini painting cached on disk for this node (fades in the moment
- *     the worker lands it — [artReady] flips via the ReadyImages flow),
- *  2. a bundled `scene_<slug>` drawable for pre-seeded demo art,
- *  3. the atmospheric parchment-gold gradient with the title etched on it.
+ * The wide scene banner under the title bar. Four art tiers, best first:
+ *  1. the fresh Gemini painting generated for THIS DM response (a new
+ *     image every turn — [responseArtKey] is published by
+ *     [com.example.test1.data.image.ReadyResponseArt] the moment the file
+ *     lands, and it fades in over whatever is below),
+ *  2. the Gemini painting cached on disk for this node (fades in when the
+ *     worker lands it — [artReady] flips via the ReadyImages flow),
+ *  3. a bundled `scene_<slug>` drawable for pre-seeded demo art,
+ *  4. the atmospheric parchment-gold gradient with the title etched on it.
  * Never fails, never blocks the table.
  */
 @Composable
@@ -114,16 +110,37 @@ fun SceneBanner(
     storyId: Long? = null,
     nodeId: Long? = null,
     artReady: Boolean = false,
+    responseArtKey: String? = null,
     modifier: Modifier = Modifier,
     height: Dp = 148.dp,
 ) {
     val painter = scenePainterOrNull(title)
 
-    // Tier 1: the generated painting, decoded off the main thread only when
-    // the node is marked ready. Null art simply keeps the tier below visible.
+    // Tier 1: the per-response painting. The key is only non-null once the
+    // file is already on disk (ReadyResponseArt), so the read never misses;
+    // until the bitmap decodes, the tiers below simply keep showing.
+    var responseArt by remember(responseArtKey) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(responseArtKey) {
+        responseArt = responseArtKey?.let { key ->
+            withContext(Dispatchers.IO) {
+                AppGraph.responseImageCache.read(key)?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }
+        }
+    }
+    val responseAlpha by animateFloatAsState(
+        targetValue = if (responseArt != null) 1f else 0f,
+        animationSpec = tween(durationMillis = 700),
+        label = "response-art-fade",
+    )
+
+    // Tier 2: the node's generated painting, decoded off the main thread
+    // only when the node is marked ready. Null art simply keeps the tier
+    // below visible.
     var cachedArt by remember(storyId, nodeId, artReady) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(storyId, nodeId, artReady) {
-        cachedArt = if (artReady && storyId != null && nodeId != null) {
+        cachedArt = if (artReady && storyId != null && nodeId != null && responseArt == null) {
             withContext(Dispatchers.IO) {
                 AppGraph.imageCache.read(storyId, nodeId)?.let { bytes ->
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -139,18 +156,29 @@ fun SceneBanner(
         label = "scene-art-fade",
     )
 
+    val anyArt = responseArt != null || cachedArt != null || painter != null
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(18.dp))
             .then(
-                if (painter != null || cachedArt != null) Modifier
+                if (anyArt) Modifier
                 else Modifier.background(slotGradient()),
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (cachedArt != null) {
+        if (responseArt != null) {
+            Image(
+                bitmap = responseArt!!.asImageBitmap(),
+                contentDescription = "Generated art for the latest DM response: $title",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(responseAlpha),
+            )
+        }
+        if (cachedArt != null && responseArt == null) {
             Image(
                 bitmap = cachedArt!!.asImageBitmap(),
                 contentDescription = "Generated scene art for $title",
@@ -160,7 +188,7 @@ fun SceneBanner(
                     .alpha(artAlpha),
             )
         }
-        if (painter != null && cachedArt == null) {
+        if (painter != null && cachedArt == null && responseArt == null) {
             Image(
                 painter = painter,
                 contentDescription = "Scene art for $title",
@@ -169,7 +197,7 @@ fun SceneBanner(
             )
         }
         // A warm scrim so the title stays readable over bright art.
-        if (painter != null || cachedArt != null) {
+        if (anyArt) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -234,49 +262,6 @@ fun CircularAvatar(
                 style = MaterialTheme.typography.titleMedium,
                 color = Gold,
                 textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-/**
- * A small equalizer under the narration: gold bars that breathe while the
- * Sutradhar's clip plays and stand still when the table is silent — the
- * visual half of the "Replay Narration (Tap to hear)" cue.
- */
-@Composable
-fun WaveformBars(
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    barCount: Int = 5,
-) {
-    // Deterministic, slightly uneven heights read as a voice waveform.
-    val baseHeights = remember(barCount) {
-        List(barCount) { i -> (5 + (i * 7) % 10).dp }
-    }
-    val transition = rememberInfiniteTransition(label = "waveform")
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        repeat(barCount) { i ->
-            val scale by transition.animateFloat(
-                initialValue = 1f,
-                targetValue = if (active) 1.85f else 1f,
-                // Staggered durations keep the bars out of phase.
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 360 + i * 110),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "waveform-bar-$i",
-            )
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(baseHeights[i] * scale)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (active) Gold else GoldDeep),
             )
         }
     }
