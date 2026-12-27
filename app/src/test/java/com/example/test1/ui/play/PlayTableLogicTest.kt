@@ -1,5 +1,6 @@
 package com.example.test1.ui.play
 
+import com.example.test1.game.turn.RollStage
 import com.example.test1.model.RuleType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -115,5 +116,30 @@ class PlayTableLogicTest {
             RuleType.CLOSEST_TO,
             PlayTableLogic.hazardRuleType(RuleType.THRESHOLD, RuleType.CLOSEST_TO),
         )
+    }
+
+    // ------------------------------------------------------------- roll prompt
+
+    @Test
+    fun `exit roll prompt names the hero stat and DC`() {
+        assertEquals(
+            "Arjun — Strength check, DC 15. Roll the dice.",
+            PlayTableLogic.rollPrompt("Arjun", "strength", 15, RollStage.EXIT),
+        )
+    }
+
+    @Test
+    fun `pathway roll prompt warns the trial lives on the linked path`() {
+        assertEquals(
+            "Arjun — the path holds a trial: Wisdom check, DC 12. Roll the dice.",
+            PlayTableLogic.rollPrompt("Arjun", "wisdom", 12, RollStage.PATHWAY),
+        )
+    }
+
+    @Test
+    fun `roll prompt is a pure template — same inputs, same words`() {
+        val first = PlayTableLogic.rollPrompt("Arjun", "charisma", 11, RollStage.EXIT)
+        val second = PlayTableLogic.rollPrompt("Arjun", "charisma", 11, RollStage.EXIT)
+        assertEquals(first, second)
     }
 }

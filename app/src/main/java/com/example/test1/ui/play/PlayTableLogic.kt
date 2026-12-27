@@ -1,5 +1,6 @@
 package com.example.test1.ui.play
 
+import com.example.test1.game.turn.RollStage
 import com.example.test1.model.RuleType
 
 /**
@@ -92,4 +93,27 @@ object PlayTableLogic {
         } else {
             null
         }
+
+    // ------------------------------------------------------- roll reminders
+
+    /**
+     * The roll reminder for a pending check — spoken aloud by the narrator
+     * AND shown on screen. Templated, never LLM-written: instant, free, and
+     * identical every time, e.g. "Arjun — Strength check, DC 15. Roll the
+     * dice." The [RollStage.PATHWAY] beat warns that the trial lives on the
+     * linked path rather than the exit just cleared.
+     */
+    fun rollPrompt(
+        heroName: String,
+        statLabel: String,
+        targetValue: Int,
+        stage: RollStage,
+    ): String {
+        val stat = statLabel.replaceFirstChar { it.uppercase() }
+        val trial = when (stage) {
+            RollStage.EXIT -> "$heroName — $stat check, DC $targetValue."
+            RollStage.PATHWAY -> "$heroName — the path holds a trial: $stat check, DC $targetValue."
+        }
+        return "$trial Roll the dice."
+    }
 }

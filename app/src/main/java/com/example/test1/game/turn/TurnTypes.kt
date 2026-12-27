@@ -35,6 +35,15 @@ enum class TurnVerdict {
     INVESTIGATED,
 }
 
+/** Which rule of the turn a pending player roll belongs to. */
+enum class RollStage {
+    /** The exit rule of the matched exit. */
+    EXIT,
+
+    /** The pathway rule linked to the cleared exit. */
+    PATHWAY,
+}
+
 /**
  * Outcome of [TurnOrchestrator.runTurn].
  *
@@ -47,6 +56,23 @@ sealed interface TurnResult {
 
     /** Utterance unusable or session not playable; nothing was written. Re-prompt the table. */
     data class Reprompt(val message: String) : TurnResult
+
+    /**
+     * A rule needs a genuine physical roll from the player: nothing was
+     * written yet. The UI shows the prompt (spoken + on screen), the player
+     * rolls two real d6, and the values are handed back via
+     * [TurnOrchestrator.resolveRoll] with [challengeId]. A [PATHWAY]-stage
+     * prompt follows a cleared exit rule and resolves the linked pathway.
+     */
+    data class AwaitingRoll(
+        val challengeId: Long,
+        val heroName: String,
+        /** Display name of the stat the roll adds (e.g. "Strength"). */
+        val statLabel: String,
+        val statValue: Int,
+        val targetValue: Int,
+        val stage: RollStage,
+    ) : TurnResult
 
     /** Turn committed to the DB and narrated. */
     class Spoken(

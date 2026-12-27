@@ -26,6 +26,8 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The turn orchestrator: one push-to-talk utterance in, one committed turn out.
@@ -33,8 +35,10 @@ import kotlinx.serialization.json.putJsonArray
  * Flow per turn:
  *  1. STT (saaras:v4) transcribes the utterance.
  *  2. sarvam-prism routes it to a real blueprint exit or CUSTOM_INVESTIGATE.
- *  3. [DiceRuleEngine] (Kotlin-owned math) evaluates the exit rule, then — only
- *     if the exit cleared — the linked pathway's rule.
+ *  3. A real rule (exit, then — only if the exit cleared — the linked
+ *     pathway's rule) stops the turn as [TurnResult.AwaitingRoll]: the player
+ *     rolls two genuine d6 and [resolveRoll] evaluates them. No dice math is
+ *     invented — Kotlin only ever judges the dice the table rolled.
  *  4. HP deltas, entity states, playhead advance, treasure pickups and the
  *     `turn_history` audit row commit in ONE [TurnStore.applyTurn] transaction.
  *  5. sarvam-105b-conversations narrates the outcome; bulbul:v4-flash voices it.
@@ -51,8 +55,18 @@ class TurnOrchestrator(
 ) {
 
     /**
+     * Roll challenges awaiting the player's genuine dice, keyed by challenge
+     * id. In-memory only: a challenge dies with the process (or
+     * [discardRoll]); nothing is committed to the DB while a roll is pending.
+     */
+    private val pendingRolls = ConcurrentHashMap<Long, PendingRoll>()
+
+    private val nextChallengeId = AtomicLong(1)
+
+    /**
      * Run one full turn. [TurnResult.Failed] is only possible before the turn
-     * transaction commits — after that the caller always receives [TurnResult.Spoken].
+     * transaction commits — after that the caller always receives [TurnResult.Spoken]
+     * (or an [TurnResult.AwaitingRoll] when a genuine player roll is needed).
      */
     suspend fun runTurn(input: TurnInput): TurnResult = try {
         runTurnInternal(input)
@@ -62,6 +76,41 @@ class TurnOrchestrator(
         Log.e(TAG, "Turn failed before commit: ${e::class.java.simpleName}: ${e.message}", e)
         TurnResult.Failed(message = diegeticFailure(e), cause = e)
     }
+
+    /**
+     * Resolve a pending roll challenge with the player's genuine dice values.
+     * The engine judges the dice as rolled — it never re-rolls. Same failure
+     * contract as [runTurn]: [TurnResult.Failed] only before the commit.
+     */
+    suspend fun resolveRoll(challengeId: Long, dice: List<Int>): TurnResult = try {
+        resolveRollInternal(challengeId, dice)
+    } catch (e: SarvamException) {
+        Log.e(TAG, "Roll resolution failed before commit: ${e::class.java.simpleName}: ${e.message}", e)
+        TurnResult.Failed(message = diegeticFailure(e), cause = e)
+    }
+
+    /** Drop a pending roll challenge (e.g. the table re-spoke instead of rolling). */
+    fun discardRoll(challengeId: Long) {
+        pendingRolls.remove(challengeId)
+    }
+
+    /**
+     * Everything needed to finish one committed turn once every dice has been
+     * resolved. Lives in memory only — a pending turn commits exactly once,
+     * in [commitExitTurn], after the last roll lands.
+     */
+    private data class PendingRoll(
+        val input: TurnInput,
+        val session: Session,
+        val scene: StoryNode,
+        val character: SessionPlayerCharacter,
+        val exit: NodeExit,
+        val transcript: String,
+        val exitAttempt: RuleAttempt,
+        val exitOutcome: RuleOutcome?,
+        val pathway: Pathway?,
+        val pathwayAttempt: RuleAttempt?,
+    )
 
     // ------------------------------------------------------------------
     // Turn pipeline
@@ -147,19 +196,116 @@ class TurnOrchestrator(
         val exit = exits.firstOrNull { it.id.toString() == routedExitId }
             ?: return TurnResult.Reprompt("That exit no longer exists — ask the player again.")
 
-        // 3. Kotlin owns the dice: exit rule first, linked pathway rule only if cleared.
-        val exitOutcome = engine.evaluate(exitAttempt(input.sessionId, character, exit))
+        // 3. Kotlin owns the dice — but the player rolls them. A real exit rule
+        // stops the turn here as AwaitingRoll; nothing commits until resolveRoll.
+        val attempt = exitAttempt(input.sessionId, character, exit)
+        val pending = PendingRoll(
+            input = input,
+            session = session,
+            scene = scene,
+            character = character,
+            exit = exit,
+            transcript = transcript,
+            exitAttempt = attempt,
+            exitOutcome = null,
+            pathway = null,
+            pathwayAttempt = null,
+        )
+        if (needsPlayerRoll(attempt)) {
+            val challengeId = nextChallengeId.getAndIncrement()
+            pendingRolls[challengeId] = pending
+            return TurnResult.AwaitingRoll(
+                challengeId = challengeId,
+                heroName = character.heroName,
+                statLabel = statLabel(exit.statUsed),
+                statValue = statValue(character, exit.statUsed),
+                targetValue = requireNotNull(attempt.targetValue),
+                stage = RollStage.EXIT,
+            )
+        }
+        // No rule, or a malformed one (null target): resolved inline — NONE is
+        // free passage, malformed auto-passes; the roller is never touched.
+        return afterExitOutcome(pending, engine.evaluate(attempt))
+    }
 
-        var pathwayOutcome: RuleOutcome? = null
-        val pathway = if (exitOutcome.cleared) store.getPathwayForExit(exit.id) else null
+    /**
+     * Linked pathway rule — runs ONLY when the exit outcome cleared. A real
+     * pathway rule queues its own AwaitingRoll (PATHWAY stage); a malformed
+     * one auto-passes; both then fall through to the shared commit.
+     */
+    private suspend fun afterExitOutcome(
+        pending: PendingRoll,
+        exitOutcome: RuleOutcome,
+    ): TurnResult {
+        val pathway = if (exitOutcome.cleared) store.getPathwayForExit(pending.exit.id) else null
+        if (pathway != null && pathway.ruleType != RuleType.NONE) {
+            val attempt = pathwayAttempt(pending.input.sessionId, pending.character, pathway)
+            if (needsPlayerRoll(attempt)) {
+                val challengeId = nextChallengeId.getAndIncrement()
+                pendingRolls[challengeId] = pending.copy(
+                    exitOutcome = exitOutcome,
+                    pathway = pathway,
+                    pathwayAttempt = attempt,
+                )
+                return TurnResult.AwaitingRoll(
+                    challengeId = challengeId,
+                    heroName = pending.character.heroName,
+                    statLabel = statLabel(pathway.statUsed),
+                    statValue = statValue(pending.character, pathway.statUsed),
+                    targetValue = requireNotNull(attempt.targetValue),
+                    stage = RollStage.PATHWAY,
+                )
+            }
+            // Malformed pathway rule: automatic pass, roller untouched.
+            return commitExitTurn(pending, exitOutcome, pathway, engine.evaluate(attempt))
+        }
+        return commitExitTurn(pending, exitOutcome, pathway, null)
+    }
+
+    /** The player's genuine dice for a pending challenge arrive here. */
+    private suspend fun resolveRollInternal(challengeId: Long, dice: List<Int>): TurnResult {
+        val pending = pendingRolls.remove(challengeId)
+            ?: return TurnResult.Reprompt("That roll challenge has expired — say your deed again.")
+        return if (pending.pathwayAttempt == null) {
+            // EXIT stage: the dice resolve the exit rule.
+            afterExitOutcome(pending, engine.evaluateWithRoll(pending.exitAttempt, dice))
+        } else {
+            // PATHWAY stage: the dice resolve the linked pathway rule.
+            commitExitTurn(
+                pending,
+                requireNotNull(pending.exitOutcome),
+                pending.pathway,
+                engine.evaluateWithRoll(pending.pathwayAttempt, dice),
+            )
+        }
+    }
+
+    /**
+     * The shared commit tail: HP math, entity writes, treasure pickups,
+     * narration, and the single applyTurn transaction. Reached only once
+     * every dice that needed rolling have been resolved.
+     */
+    private suspend fun commitExitTurn(
+        pending: PendingRoll,
+        exitOutcome: RuleOutcome,
+        pathway: Pathway?,
+        pathwayOutcome: RuleOutcome?,
+    ): TurnResult {
+        val input = pending.input
+        val session = pending.session
+        val scene = pending.scene
+        val character = pending.character
+        val exit = pending.exit
+        val transcript = pending.transcript
+
         var movedToNodeId: Long? = null
         if (pathway != null) {
             movedToNodeId = if (pathway.ruleType == RuleType.NONE) {
                 pathway.toNodeId
+            } else if (pathwayOutcome?.cleared == true) {
+                pathway.toNodeId
             } else {
-                val outcome = engine.evaluate(pathwayAttempt(input.sessionId, character, pathway))
-                pathwayOutcome = outcome
-                if (outcome.cleared) pathway.toNodeId else null
+                null
             }
         }
 
@@ -321,6 +467,10 @@ class TurnOrchestrator(
     // ------------------------------------------------------------------
     // Rule attempts — blueprint row + live session state → DiceRuleEngine input
     // ------------------------------------------------------------------
+
+    /** A rule the player must roll genuine dice for: real rule, real target. */
+    private fun needsPlayerRoll(attempt: RuleAttempt): Boolean =
+        attempt.ruleType != RuleType.NONE && attempt.targetValue != null
 
     private suspend fun exitAttempt(
         sessionId: Long,

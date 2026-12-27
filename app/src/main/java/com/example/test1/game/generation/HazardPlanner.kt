@@ -119,10 +119,14 @@ object HazardPlanner {
         }
         val statUsed = StatType.entries[randomness.nextInt(StatType.entries.size)]
         val targetValue = when (ruleType) {
-            // Demo conventions: THRESHOLD 7-9 (demo: 8), CLOSEST_TO 9-12 (demo: 10).
-            RuleType.THRESHOLD -> 7 + randomness.nextInt(3)
-            RuleType.COUNTDOWN_THRESHOLD -> 8 + randomness.nextInt(5)
-            RuleType.CLOSEST_TO -> 9 + randomness.nextInt(4)
+            // 2d6 + stat (1–5) averages ~10, so the bands shift up from the
+            // 1d6 era while keeping difficulty: THRESHOLD ~45% pass,
+            // COUNTDOWN a stubborn multi-attempt gate, CLOSEST_TO damage =
+            // distance from a target just above the average.
+            // Demo conventions: THRESHOLD 10-12 (demo: 11), CLOSEST_TO 12-15 (demo: 13).
+            RuleType.THRESHOLD -> 10 + randomness.nextInt(3)
+            RuleType.COUNTDOWN_THRESHOLD -> 11 + randomness.nextInt(5)
+            RuleType.CLOSEST_TO -> 12 + randomness.nextInt(4)
             RuleType.NONE -> error("unreachable: NONE is never planned as a hazard")
         }
         val attemptsRequired =

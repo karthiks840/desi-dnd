@@ -17,6 +17,7 @@ import com.example.test1.data.local.entity.SessionPlayerCharacter
 import com.example.test1.data.local.entity.TurnHistory
 import com.example.test1.data.remote.SarvamConfig
 import com.example.test1.data.remote.SarvamException
+import com.example.test1.game.turn.RollStage
 import com.example.test1.game.turn.TurnInput
 import com.example.test1.game.turn.TurnResult
 import com.example.test1.game.turn.TurnVerdict
@@ -121,6 +122,22 @@ sealed interface TurnPhase {
     data object Idle : TurnPhase
     data object Listening : TurnPhase
     data object Processing : TurnPhase
+
+    /**
+     * A real rule stopped the turn: the dice block is live, the roll reminder
+     * is spoken by the narrator and shown on screen, and nothing commits
+     * until the table's genuine dice settle ([PlayTableViewModel.onDiceSettled]).
+     */
+    data class AwaitingRoll(
+        val challengeId: Long,
+        val heroName: String,
+        val statLabel: String,
+        val statValue: Int,
+        val targetValue: Int,
+        val stage: RollStage,
+        /** The spoken + shown roll reminder (templated, narrator-voiced). */
+        val prompt: String,
+    ) : TurnPhase
 
     data class Spoken(
         val narration: String,
@@ -351,6 +368,9 @@ class PlayTableViewModel(
     fun startListening(playerId: Long) {
         val phase = _phase.value
         if (phase is TurnPhase.Processing || phase is TurnPhase.Listening) return
+        // Re-speaking while a roll is pending discards it — the pending check
+        // dies with the new utterance (nothing durable is held for it).
+        if (phase is TurnPhase.AwaitingRoll) AppGraph.turnOrchestrator.discardRoll(phase.challengeId)
         _activePlayerId.value = playerId
         _phase.value = TurnPhase.Listening
         recordingJob = viewModelScope.launch {
@@ -404,6 +424,10 @@ class PlayTableViewModel(
     fun submitTypedAction(playerId: Long) {
         val text = _typedDraft.value.trim()
         if (text.isEmpty() || _phase.value is TurnPhase.Processing) return
+        // A new deed while a roll is pending supersedes it — discard the
+        // challenge so it can never be resolved after the fact.
+        val phase = _phase.value
+        if (phase is TurnPhase.AwaitingRoll) AppGraph.turnOrchestrator.discardRoll(phase.challengeId)
         _typedDraft.value = ""
         _activePlayerId.value = playerId
         viewModelScope.launch {
@@ -517,14 +541,64 @@ class PlayTableViewModel(
         when (val result = AppGraph.turnOrchestrator.runTurn(input)) {
             is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
 
-            is TurnResult.Failed -> _phase.value = TurnPhase.Failed(
-                message = result.message,
-                fatal = result.cause is SarvamException.MissingApiKeyException ||
-                    result.cause is SarvamException.InvalidApiKeyException ||
-                    result.cause is SarvamException.InsufficientQuotaException,
-            )
+            is TurnResult.Failed -> failFrom(result)
+
+            is TurnResult.AwaitingRoll -> onAwaitingRoll(result)
 
             is TurnResult.Spoken -> onSpoken(result)
+        }
+    }
+
+    /** Shared failure mapping for both turn entry points. */
+    private fun failFrom(result: TurnResult.Failed) {
+        _phase.value = TurnPhase.Failed(
+            message = result.message,
+            fatal = result.cause is SarvamException.MissingApiKeyException ||
+                result.cause is SarvamException.InvalidApiKeyException ||
+                result.cause is SarvamException.InsufficientQuotaException,
+        )
+    }
+
+    /**
+     * A real rule stopped the turn before anything committed: surface the roll
+     * reminder — spoken by the narrator (cached like any other clip) AND shown
+     * on screen — and wait for the table's genuine dice.
+     */
+    private fun onAwaitingRoll(result: TurnResult.AwaitingRoll) {
+        val prompt = PlayTableLogic.rollPrompt(
+            heroName = result.heroName,
+            statLabel = result.statLabel,
+            targetValue = result.targetValue,
+            stage = result.stage,
+        )
+        _phase.value = TurnPhase.AwaitingRoll(
+            challengeId = result.challengeId,
+            heroName = result.heroName,
+            statLabel = result.statLabel,
+            statValue = result.statValue,
+            targetValue = result.targetValue,
+            stage = result.stage,
+            prompt = prompt,
+        )
+        replayNarration(prompt)
+    }
+
+    /**
+     * The player's genuine dice have settled. Hand them to the orchestrator,
+     * which judges exactly these values (it never re-rolls) and either commits
+     * the turn or queues the linked pathway's roll.
+     */
+    fun onDiceSettled(dice: List<Int>) {
+        val phase = _phase.value
+        if (phase !is TurnPhase.AwaitingRoll) return
+        _phase.value = TurnPhase.Processing
+        viewModelScope.launch {
+            when (val result = AppGraph.turnOrchestrator.resolveRoll(phase.challengeId, dice)) {
+                is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
+                is TurnResult.Failed -> failFrom(result)
+                is TurnResult.AwaitingRoll -> onAwaitingRoll(result)
+                is TurnResult.Spoken -> onSpoken(result)
+            }
         }
     }
 

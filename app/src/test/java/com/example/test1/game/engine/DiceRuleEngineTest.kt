@@ -71,18 +71,18 @@ class DiceRuleEngineTest {
 
     @Test
     fun `THRESHOLD passes when roll plus stat reaches the target`() {
-        val roller = FakeDiceRoller(5) // 5 + 3 = 8 >= 8
+        val roller = FakeDiceRoller(4, 1) // 4 + 1 + 3 = 8 >= 8
         val outcome = DiceRuleEngine(roller).evaluate(attempt(RuleType.THRESHOLD, statValue = 3, targetValue = 8))
 
         assertTrue(outcome.passed)
         assertTrue(outcome.cleared)
         assertEquals(0, outcome.damage)
-        assertEquals(listOf(CHECK_DIE_SIDES), roller.requestedSides)
+        assertEquals(listOf(CHECK_DIE_SIDES, CHECK_DIE_SIDES), roller.requestedSides)
     }
 
     @Test
     fun `THRESHOLD failure with DAMAGE behavior rolls the fixed damage die and proceeds`() {
-        val roller = FakeDiceRoller(1, 6) // check fails (1 + 2 = 3 < 8); d8 damage die comes up 6
+        val roller = FakeDiceRoller(1, 2, 6) // check fails (1 + 2 + 2 = 5 < 8); d8 damage die comes up 6
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.THRESHOLD,
@@ -96,12 +96,12 @@ class DiceRuleEngineTest {
         assertFalse(outcome.passed)
         assertTrue("DAMAGE failure still lets the player proceed", outcome.cleared)
         assertEquals(6, outcome.damage)
-        assertEquals(listOf(CHECK_DIE_SIDES, 8), roller.requestedSides)
+        assertEquals(listOf(CHECK_DIE_SIDES, CHECK_DIE_SIDES, 8), roller.requestedSides)
     }
 
     @Test
     fun `THRESHOLD failure with BLOCK behavior deals no damage and does not clear`() {
-        val roller = FakeDiceRoller(1)
+        val roller = FakeDiceRoller(1, 2) // 1 + 2 + 2 = 5 < 8
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.THRESHOLD,
@@ -115,12 +115,12 @@ class DiceRuleEngineTest {
         assertFalse(outcome.passed)
         assertFalse(outcome.cleared)
         assertEquals(0, outcome.damage)
-        assertEquals("BLOCK must not roll a damage die", listOf(CHECK_DIE_SIDES), roller.requestedSides)
+        assertEquals("BLOCK must not roll a damage die", listOf(CHECK_DIE_SIDES, CHECK_DIE_SIDES), roller.requestedSides)
     }
 
     @Test
     fun `THRESHOLD failure with PROCEED behavior deals no damage but clears`() {
-        val roller = FakeDiceRoller(1)
+        val roller = FakeDiceRoller(1, 2)
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.THRESHOLD,
@@ -138,7 +138,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `THRESHOLD failure with null onFailBehavior defaults to BLOCK`() {
-        val roller = FakeDiceRoller(1)
+        val roller = FakeDiceRoller(1, 2)
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.THRESHOLD,
@@ -160,7 +160,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `COUNTDOWN pass advances progress without clearing before attemptsRequired`() {
-        val roller = FakeDiceRoller(5) // 5 + 3 = 8 >= 8
+        val roller = FakeDiceRoller(4, 1) // 4 + 1 + 3 = 8 >= 8
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(RuleType.COUNTDOWN_THRESHOLD, statValue = 3, targetValue = 8, attemptsRequired = 2)
         )
@@ -173,7 +173,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `COUNTDOWN clears once progress reaches attemptsRequired`() {
-        val roller = FakeDiceRoller(5)
+        val roller = FakeDiceRoller(4, 1)
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.COUNTDOWN_THRESHOLD,
@@ -191,7 +191,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `COUNTDOWN failure does not advance progress`() {
-        val roller = FakeDiceRoller(1) // 1 + 2 = 3 < 8
+        val roller = FakeDiceRoller(1, 2) // 1 + 2 + 2 = 5 < 8
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.COUNTDOWN_THRESHOLD,
@@ -209,7 +209,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `COUNTDOWN with attemptsRequired below one is treated as one`() {
-        val roller = FakeDiceRoller(5)
+        val roller = FakeDiceRoller(4, 1)
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(RuleType.COUNTDOWN_THRESHOLD, statValue = 3, targetValue = 8, attemptsRequired = 0)
         )
@@ -224,7 +224,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `CLOSEST_TO exact hit deals zero damage and clears`() {
-        val roller = FakeDiceRoller(5) // 5 + 5 = 10 == target 10
+        val roller = FakeDiceRoller(2, 3) // 2 + 3 + 5 = 10 == target 10
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(RuleType.CLOSEST_TO, statValue = 5, targetValue = 10)
         )
@@ -236,7 +236,7 @@ class DiceRuleEngineTest {
 
     @Test
     fun `CLOSEST_TO miss with DAMAGE behavior applies the absolute difference`() {
-        val roller = FakeDiceRoller(2) // 2 + 4 = 6, |6 - 10| = 4
+        val roller = FakeDiceRoller(1, 1) // 1 + 1 + 4 = 6, |6 - 10| = 4
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.CLOSEST_TO,
@@ -250,12 +250,12 @@ class DiceRuleEngineTest {
         assertFalse(outcome.passed)
         assertTrue(outcome.cleared)
         assertEquals(4, outcome.damage)
-        assertEquals(listOf(CHECK_DIE_SIDES), roller.requestedSides)
+        assertEquals(listOf(CHECK_DIE_SIDES, CHECK_DIE_SIDES), roller.requestedSides)
     }
 
     @Test
     fun `CLOSEST_TO miss with BLOCK behavior deals no damage and does not clear`() {
-        val roller = FakeDiceRoller(2)
+        val roller = FakeDiceRoller(1, 1)
         val outcome = DiceRuleEngine(roller).evaluate(
             attempt(
                 RuleType.CLOSEST_TO,
@@ -284,6 +284,81 @@ class DiceRuleEngineTest {
             assertEquals(0, outcome.damage)
         }
         assertTrue("Malformed rules must not roll dice", roller.requestedSides.isEmpty())
+    }
+
+    // ------------------------------------------------------------------
+    // Player-supplied rolls (evaluateWithRoll)
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `evaluateWithRoll judges player dice for THRESHOLD without rolling`() {
+        val roller = FakeDiceRoller()
+        val outcome = DiceRuleEngine(roller).evaluateWithRoll(
+            attempt(RuleType.THRESHOLD, statValue = 3, targetValue = 8),
+            dice = listOf(4, 1), // 4 + 1 + 3 = 8 >= 8
+        )
+
+        assertTrue(outcome.passed)
+        assertTrue(outcome.cleared)
+        assertEquals(0, outcome.damage)
+        assertTrue("Player-supplied rolls must never be re-rolled", roller.requestedSides.isEmpty())
+    }
+
+    @Test
+    fun `evaluateWithRoll failure with DAMAGE behavior still rolls the damage die`() {
+        val roller = FakeDiceRoller(5)
+        val outcome = DiceRuleEngine(roller).evaluateWithRoll(
+            attempt(
+                RuleType.THRESHOLD,
+                statValue = 1,
+                targetValue = 8,
+                damageFormula = DamageFormulas.FIXED_1D6,
+                onFailBehavior = OnFailBehaviors.DAMAGE,
+            ),
+            dice = listOf(1, 2), // 1 + 2 + 1 = 4 < 8; the d6 damage die comes up 5
+        )
+
+        assertFalse(outcome.passed)
+        assertTrue(outcome.cleared)
+        assertEquals(5, outcome.damage)
+        assertEquals(listOf(6), roller.requestedSides)
+    }
+
+    @Test
+    fun `evaluateWithRoll NONE rule passes without touching the roller`() {
+        val roller = FakeDiceRoller()
+        val outcome = DiceRuleEngine(roller).evaluateWithRoll(attempt(RuleType.NONE), dice = listOf(6, 6))
+
+        assertTrue(outcome.passed)
+        assertTrue(outcome.cleared)
+        assertEquals(0, outcome.damage)
+        assertTrue(roller.requestedSides.isEmpty())
+    }
+
+    @Test
+    fun `evaluateWithRoll rejects a wrong die count`() {
+        val result = runCatching {
+            DiceRuleEngine(FakeDiceRoller()).evaluateWithRoll(attempt(RuleType.THRESHOLD), dice = listOf(3))
+        }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `evaluateWithRoll rejects out-of-range dice`() {
+        val result = runCatching {
+            DiceRuleEngine(FakeDiceRoller()).evaluateWithRoll(attempt(RuleType.THRESHOLD), dice = listOf(0, 7))
+        }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `check summary shows the 2d6 breakdown`() {
+        val outcome = DiceRuleEngine(FakeDiceRoller(4, 1)).evaluate(
+            attempt(RuleType.THRESHOLD, statValue = 3, targetValue = 8),
+        )
+
+        assertTrue("Summary must show both dice: ${outcome.summary}", outcome.summary.contains("2d6=4+1"))
+        assertTrue("Summary must show total vs target: ${outcome.summary}", outcome.summary.contains("= 8 vs 8"))
     }
 
     // ------------------------------------------------------------------

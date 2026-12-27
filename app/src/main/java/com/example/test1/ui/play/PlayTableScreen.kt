@@ -206,6 +206,7 @@ fun PlayTableScreen(
                 },
                 onClearDmPhoto = { viewModel.setDmPhoto(null) },
                 onReplayNarration = viewModel::replayNarration,
+                onDiceSettled = viewModel::onDiceSettled,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -286,6 +287,7 @@ private fun NarrationZone(
     onPickDmPhoto: () -> Unit,
     onClearDmPhoto: () -> Unit,
     onReplayNarration: (String, Int?) -> Unit,
+    onDiceSettled: (List<Int>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(modifier = modifier) {
@@ -372,8 +374,14 @@ private fun NarrationZone(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("The dice are falling…", style = MaterialTheme.typography.bodyMedium)
+                                Text("The Sutradhar weighs your words…", style = MaterialTheme.typography.bodyMedium)
                             }
+
+                            is TurnPhase.AwaitingRoll -> Text(
+                                phase.prompt,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
 
                             is TurnPhase.Reprompt -> Text(
                                 phase.message,
@@ -452,12 +460,18 @@ private fun NarrationZone(
                 }
             }
 
-            // The table's own dice, front and centre: gold d20, last roll,
-            // the active target, and a circular HOLD TO ROLL seal.
-            DiceWidgetCard(
-                targetValue = (state.phase as? TurnPhase.Spoken)?.hazard?.targetValue,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // The table's own dice, front and centre — live only while a real
+            // rule has stopped the turn and a genuine roll is pending. The
+            // spoken roll reminder is shown here too; hold the seal and the
+            // randomizer tumbles two real dice until they settle.
+            (state.phase as? TurnPhase.AwaitingRoll)?.let { roll ->
+                DiceWidgetCard(
+                    prompt = roll.prompt,
+                    targetValue = roll.targetValue,
+                    onSettled = onDiceSettled,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             // "Echoes of the road": the archive of every narration line the
             // table has heard. Tap a line to replay it. Some lines resonate
@@ -692,14 +706,19 @@ private fun EchoRow(
 /**
  * The table's own dice, front and centre: two physical dice that tumble,
  * scatter and settle above a golden d20 crest, with the live total and the
- * active challenge's target beneath them. Hold the seal and the randomizer
- * keeps tumbling; on release the dice coast for 3–4 s before settling on
- * the numbers shown. Every face is a genuine re-roll — the animation only
- * ever converges on the number the randomizer actually produced.
+ * challenge's target beneath them. The roll reminder — who rolls what,
+ * against which target — is spoken by the narrator and shown here. Hold the
+ * seal and the randomizer keeps tumbling; on release the dice coast for
+ * 3–4 s before settling on the numbers shown. Every face is a genuine
+ * re-roll — the animation only ever converges on the number the randomizer
+ * actually produced — and on settle both genuine faces are handed to the
+ * ViewModel, which judges exactly those values (it never re-rolls).
  */
 @Composable
 private fun DiceWidgetCard(
+    prompt: String,
     targetValue: Int?,
+    onSettled: (List<Int>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Face values 1–6; 0 means "no roll yet" (faded outline). Saved so a
@@ -812,6 +831,10 @@ private fun DiceWidgetCard(
         hopA.value = 0f
         hopB.value = 0f
         tumbling = false
+        // The dice have landed on the numbers the randomizer actually
+        // produced: hand both genuine faces to the table. The ViewModel
+        // judges exactly these values — it never re-rolls.
+        onSettled(listOf(faceA, faceB))
     }
 
     // A gold ring breathes around the seal while the dice tumble — the
@@ -923,6 +946,15 @@ private fun DiceWidgetCard(
                     }
                 }
             }
+
+            // The roll reminder — spoken by the narrator and shown here:
+            // who rolls what, against which target.
+            Text(
+                prompt,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
 
             // The dice stage: two physical dice with room to scatter and
             // hop above their contact shadows.

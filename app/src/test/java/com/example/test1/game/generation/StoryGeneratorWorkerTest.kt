@@ -354,11 +354,11 @@ class StoryGeneratorWorkerTest {
 
         // Hazard sparsity for a 2-exit story: exactly 1 of each carries a rule,
         // and every rule field was chosen by Kotlin (FixedRandomness => THRESHOLD/
-        // STRENGTH/7/1 attempt/FIXED_1D6/DAMAGE), never by the LLM.
+        // STRENGTH/10/1 attempt/FIXED_1D6/DAMAGE), never by the LLM.
         val hazard = HazardPlan(
             ruleType = RuleType.THRESHOLD,
             statUsed = StatType.STRENGTH,
-            targetValue = 7,
+            targetValue = 10,
             attemptsRequired = 1,
             damageFormula = DamageFormulas.FIXED_1D6,
             onFailBehavior = OnFailBehaviors.DAMAGE,

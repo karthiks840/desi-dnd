@@ -38,8 +38,10 @@ import java.util.Base64
 
 /**
  * End-to-end unit tests for [TurnOrchestrator]: MockEngine answers every
- * Sarvam endpoint, [FakeTurnStore] replaces Room, and [FakeDiceRoller] pins
- * every die value. Zero network, zero randomness, zero Android runtime.
+ * Sarvam endpoint, [FakeTurnStore] replaces Room, and check dice arrive as
+ * player-supplied values (the player-rolls model) while [FakeDiceRoller]
+ * pins only the app-side damage rolls. Zero network, zero randomness, zero
+ * Android runtime.
  */
 class TurnOrchestratorTest {
 
@@ -62,7 +64,7 @@ class TurnOrchestratorTest {
     // Fakes
     // ------------------------------------------------------------------
 
-    /** Hands out queued rolls in order and records every requested die size. */
+    /** Hands out queued app-side rolls (damage dice) in order; check dice are player-supplied. */
     private class FakeDiceRoller(vararg rolls: Int) : DiceRoller {
         val requestedSides = mutableListOf<Int>()
         private val queue = ArrayDeque(rolls.toList())
@@ -326,6 +328,11 @@ class TurnOrchestratorTest {
         return this as TurnResult.Spoken
     }
 
+    private fun TurnResult.asAwaitingRoll(): TurnResult.AwaitingRoll {
+        assertTrue("expected AwaitingRoll but was $this", this is TurnResult.AwaitingRoll)
+        return this as TurnResult.AwaitingRoll
+    }
+
     // ------------------------------------------------------------------
     // Exit turns — movement
     // ------------------------------------------------------------------
@@ -341,8 +348,20 @@ class TurnOrchestratorTest {
                 onFailBehavior = OnFailBehaviors.DAMAGE,
             ),
         )
-        // d6=5 + STR 3 = 8 >= 8 → success, no damage roll.
-        val result = orchestrator(store, FakeDiceRoller(5)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+
+        // The exit rule has a real target: the turn stops for the player's 2d6.
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        assertEquals(1L, awaiting.challengeId)
+        assertEquals("Arjun", awaiting.heroName)
+        assertEquals("strength", awaiting.statLabel)
+        assertEquals(3, awaiting.statValue)
+        assertEquals(8, awaiting.targetValue)
+        assertEquals(RollStage.EXIT, awaiting.stage)
+        assertTrue("nothing commits while a roll is pending", store.history.isEmpty())
+
+        // The player rolls 5 + 4 = 9, + STR 3 = 12 ≥ 8 → success, no damage roll.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(5, 4))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.MOVED, spoken.verdict)
@@ -351,7 +370,7 @@ class TurnOrchestratorTest {
         assertEquals(10, spoken.hpAfter)
         assertEquals(narrationText, spoken.narration)
         assertArrayEquals(ttsAudioBytes, spoken.audio)
-        assertTrue(spoken.diceRollSummary!!.contains("success"))
+        assertEquals("2d6=5+4 + strength 3 = 12 vs 8 → success.", spoken.diceRollSummary)
 
         // Session playhead advanced; one history row with everything attached.
         assertEquals(NODE_GROVE, store.sessions.getValue(SESSION).currentNodeId)
@@ -379,7 +398,7 @@ class TurnOrchestratorTest {
 
     @Test
     fun `narration is always voiced by the pinned narrator speaker`() = runBlocking {
-        orchestrator(seededStore(), FakeDiceRoller(5)).runTurn(input())
+        orchestrator(seededStore(), FakeDiceRoller()).runTurn(input())
 
         val ttsBody = requireNotNull(lastTtsBody) { "no text-to-speech request was made" }
         assertTrue(
@@ -390,7 +409,7 @@ class TurnOrchestratorTest {
 
     @Test
     fun `narration is synthesized at the slow epic pace with expressiveness`() = runBlocking {
-        orchestrator(seededStore(), FakeDiceRoller(5)).runTurn(input())
+        orchestrator(seededStore(), FakeDiceRoller()).runTurn(input())
 
         val ttsBody = requireNotNull(lastTtsBody) { "no text-to-speech request was made" }
         assertTrue(
@@ -416,7 +435,9 @@ class TurnOrchestratorTest {
         // shows the table once the playhead advances.
         store.exitsByNode[NODE_GROVE] = mutableListOf(exit(id = EXIT_201, nodeId = NODE_GROVE))
 
-        orchestrator(store, FakeDiceRoller(5)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        orchestrator.resolveRoll(awaiting.challengeId, listOf(5, 4)) // 12 ≥ 8 → moved
 
         val brief = requireNotNull(lastChatBody) { "no narration request was made" }
         assertTrue("brief must name the destination: $brief", brief.contains("arrived at: Grove"))
@@ -435,8 +456,10 @@ class TurnOrchestratorTest {
             ),
         )
 
-        // d6=1 + STR 3 = 4 < 8 → BLOCK → the party is held, playhead stays.
-        orchestrator(store, FakeDiceRoller(1)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // 1 + 1 = 2, + STR 3 = 5 < 8 → BLOCK → the party is held, playhead stays.
+        orchestrator.resolveRoll(awaiting.challengeId, listOf(1, 1))
 
         val brief = requireNotNull(lastChatBody) { "no narration request was made" }
         assertTrue("held turns narrate the current scene: $brief", brief.contains("Narrate what happens next."))
@@ -450,7 +473,7 @@ class TurnOrchestratorTest {
             "TUNED NARRATOR PROMPT for {language}"
         }
 
-        orchestrator(seededStore(), FakeDiceRoller(5), prompts).runTurn(input())
+        orchestrator(seededStore(), FakeDiceRoller(), prompts).runTurn(input())
 
         val chatBody = requireNotNull(lastChatBody) { "no narration request was made" }
         assertTrue(
@@ -469,8 +492,10 @@ class TurnOrchestratorTest {
                 // null behavior → BLOCK
             ),
         )
-        // d6=1 + STR 3 = 4 < 8 → failure, BLOCK, no damage roll.
-        val result = orchestrator(store, FakeDiceRoller(1)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // 1 + 1 = 2, + STR 3 = 5 < 8 → failure, BLOCK, no damage roll.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(1, 1))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.HELD, spoken.verdict)
@@ -496,8 +521,10 @@ class TurnOrchestratorTest {
                 onFailBehavior = OnFailBehaviors.DAMAGE,
             ),
         )
-        // d6=2 + STR 3 = 5 < 8 → failure with DAMAGE; d6 damage roll = 4.
-        val result = orchestrator(store, FakeDiceRoller(2, 4)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller(4)) // app-side damage die only
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // Player: 2 + 2 = 4, + STR 3 = 7 < 8 → failure with DAMAGE; damage d6 = 4.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(2, 2))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.MOVED, spoken.verdict) // DAMAGE still proceeds
@@ -521,8 +548,10 @@ class TurnOrchestratorTest {
                 onFailBehavior = OnFailBehaviors.DAMAGE,
             ),
         )
-        // d6=1 + STR 3 = 4 < 8 → failure; damage roll 6 vs 3 HP → down at 0.
-        val result = orchestrator(store, FakeDiceRoller(1, 6)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller(6)) // app-side damage die only
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // Player: 1 + 1 = 2, + STR 3 = 5 < 8 → failure; damage roll 6 vs 3 HP → down at 0.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(1, 1))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.HELD, spoken.verdict)
@@ -548,8 +577,10 @@ class TurnOrchestratorTest {
                 onFailBehavior = OnFailBehaviors.DAMAGE,
             ),
         )
-        // d6=4 + STR 5 = 9 → off by 1 → 1 damage, proceeds.
-        val result = orchestrator(store, FakeDiceRoller(4)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller()) // DIFF_FROM_TARGET computes, never rolls
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // Player: 3 + 1 = 4, + STR 5 = 9 → off by 1 → 1 damage, proceeds.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(3, 1))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.MOVED, spoken.verdict)
@@ -564,28 +595,32 @@ class TurnOrchestratorTest {
             exitRow = exit(
                 ruleType = RuleType.COUNTDOWN_THRESHOLD,
                 statUsed = StatType.WISDOM,
-                targetValue = 6,
+                // The 2d6 floor is 2, so the DC must sit above WIS 4 + 2 to be missable.
+                targetValue = 9,
                 attemptsRequired = 2,
                 onFailBehavior = OnFailBehaviors.BLOCK,
             ),
         )
-        val orchestrator = orchestrator(store, FakeDiceRoller(1, 3, 5))
+        val orchestrator = orchestrator(store, FakeDiceRoller()) // BLOCK behaviour: no damage dice
         val progressKey = Triple(SESSION, TurnEntityTypes.NODE_EXIT, EXIT_101)
 
-        // Turn 1: d6=1 + WIS 4 = 5 < 6 → fail, progress stays 0.
-        val first = orchestrator.runTurn(input()).asSpoken()
+        // Turn 1: 1 + 1 = 2, + WIS 4 = 6 < 9 → fail, progress stays 0.
+        val firstAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        val first = orchestrator.resolveRoll(firstAwait.challengeId, listOf(1, 1)).asSpoken()
         assertEquals(TurnVerdict.HELD, first.verdict)
         assertEquals(0, store.entityStates.getValue(progressKey).progressCount)
         assertEquals(TurnEntityStates.OPEN, store.entityStates.getValue(progressKey).state)
 
-        // Turn 2: d6=3 + WIS 4 = 7 >= 6 → pass, progress 1/2 → still held.
-        val second = orchestrator.runTurn(input()).asSpoken()
+        // Turn 2: 3 + 2 = 5, + WIS 4 = 9 ≥ 9 → pass, progress 1/2 → still held.
+        val secondAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        val second = orchestrator.resolveRoll(secondAwait.challengeId, listOf(3, 2)).asSpoken()
         assertEquals(TurnVerdict.HELD, second.verdict)
         assertEquals(1, store.entityStates.getValue(progressKey).progressCount)
         assertEquals(NODE_SHRINE, store.sessions.getValue(SESSION).currentNodeId)
 
-        // Turn 3: d6=5 + WIS 4 = 9 >= 6 → progress 2/2 → cleared, move.
-        val third = orchestrator.runTurn(input()).asSpoken()
+        // Turn 3: 3 + 3 = 6, + WIS 4 = 10 ≥ 9 → progress 2/2 → cleared, move.
+        val thirdAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        val third = orchestrator.resolveRoll(thirdAwait.challengeId, listOf(3, 3)).asSpoken()
         assertEquals(TurnVerdict.MOVED, third.verdict)
         assertEquals(NODE_GROVE, store.sessions.getValue(SESSION).currentNodeId)
         assertEquals(2, store.entityStates.getValue(progressKey).progressCount)
@@ -605,8 +640,14 @@ class TurnOrchestratorTest {
                 onFailBehavior = OnFailBehaviors.BLOCK,
             ),
         )
-        // Exit: no roll. Pathway: d6=2 + STR 3 = 5 < 9 → BLOCK.
-        val result = orchestrator(store, FakeDiceRoller(2)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        // Exit is free (no roll); the pathway rule queues a PATHWAY-stage challenge.
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        assertEquals(RollStage.PATHWAY, awaiting.stage)
+        assertEquals(9, awaiting.targetValue)
+
+        // Player: 2 + 2 = 4, + STR 3 = 7 < 9 → BLOCK.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(2, 2))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.HELD, spoken.verdict)
@@ -631,11 +672,110 @@ class TurnOrchestratorTest {
                 damageFormula = DamageFormulas.FIXED_1D6,
             ),
         )
-        val result = orchestrator(store, FakeDiceRoller(5)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // 4 + 3 = 7, + STR 3 = 10 ≥ 8 → pass, no damage.
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(4, 3))
 
         assertEquals(TurnVerdict.MOVED, result.asSpoken().verdict)
         val obstacleState = store.entityStates[Triple(SESSION, TurnEntityTypes.OBSTACLE, OBSTACLE_9)]
         assertEquals(TurnEntityStates.CLEARED, obstacleState?.state)
+    }
+
+    // ------------------------------------------------------------------
+    // Player-roll lifecycle — pending challenges, expiry, discard, chaining
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `resolving an unknown challenge reprompts and writes nothing`() = runBlocking {
+        val store = seededStore(
+            exitRow = exit(
+                ruleType = RuleType.THRESHOLD,
+                statUsed = StatType.STRENGTH,
+                targetValue = 8,
+            ),
+        )
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+
+        // The challenge id is gone (expired, already resolved, or invented).
+        val result = orchestrator.resolveRoll(awaiting.challengeId + 999, listOf(3, 3))
+
+        val reprompt = result as TurnResult.Reprompt
+        assertTrue("expected an expiry re-prompt, got: ${reprompt.message}", reprompt.message.contains("expired"))
+        assertTrue("nothing may commit for an unknown challenge", store.history.isEmpty())
+        assertTrue(store.appliedDeltas.isEmpty())
+        assertEquals(NODE_SHRINE, store.sessions.getValue(SESSION).currentNodeId)
+        assertEquals(
+            "only STT + prism may run — no narration for a dead challenge",
+            listOf(SarvamConfig.PATH_SPEECH_TO_TEXT, SarvamConfig.PATH_SYSTEM_ONE),
+            requestPaths,
+        )
+    }
+
+    @Test
+    fun `discardRoll expires the pending challenge`() = runBlocking {
+        val store = seededStore(
+            exitRow = exit(
+                ruleType = RuleType.THRESHOLD,
+                statUsed = StatType.STRENGTH,
+                targetValue = 8,
+            ),
+        )
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+
+        // The table re-spoke instead of rolling: the pending check is dropped.
+        orchestrator.discardRoll(awaiting.challengeId)
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(5, 4))
+
+        assertTrue(result is TurnResult.Reprompt)
+        assertTrue(store.history.isEmpty())
+        assertEquals(NODE_SHRINE, store.sessions.getValue(SESSION).currentNodeId)
+    }
+
+    @Test
+    fun `a passed exit roll chains into the pathway roll`() = runBlocking {
+        val store = seededStore(
+            exitRow = exit(
+                ruleType = RuleType.THRESHOLD,
+                statUsed = StatType.STRENGTH,
+                targetValue = 8,
+                damageFormula = DamageFormulas.FIXED_1D6,
+                onFailBehavior = OnFailBehaviors.DAMAGE,
+            ),
+            pathwayRow = pathway(
+                ruleType = RuleType.THRESHOLD,
+                statUsed = StatType.WISDOM,
+                targetValue = 9,
+                onFailBehavior = OnFailBehaviors.BLOCK,
+            ),
+        )
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+
+        // Exit stage: 5 + 4 = 9, + STR 3 = 12 ≥ 8 → passed.
+        val exitAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        assertEquals(RollStage.EXIT, exitAwait.stage)
+        val pathwayAwait = orchestrator.resolveRoll(exitAwait.challengeId, listOf(5, 4)).asAwaitingRoll()
+
+        // The pathway queues its own challenge — WISDOM this time, target 9.
+        assertEquals(RollStage.PATHWAY, pathwayAwait.stage)
+        assertEquals("wisdom", pathwayAwait.statLabel)
+        assertEquals(4, pathwayAwait.statValue)
+        assertEquals(9, pathwayAwait.targetValue)
+        assertTrue("still nothing committed while the pathway roll is pending", store.history.isEmpty())
+
+        // Pathway stage: 2 + 2 = 4, + WIS 4 = 8 < 9 → BLOCK → held, no move.
+        val result = orchestrator.resolveRoll(pathwayAwait.challengeId, listOf(2, 2))
+
+        val spoken = result.asSpoken()
+        assertEquals(TurnVerdict.HELD, spoken.verdict)
+        assertNull(spoken.movedToNodeId)
+        assertEquals(NODE_SHRINE, store.sessions.getValue(SESSION).currentNodeId)
+        assertEquals(1, store.history.size)
+        // Both rule outcomes surface in the summary, in order.
+        assertTrue(spoken.diceRollSummary!!.contains("2d6=5+4 + strength 3 = 12 vs 8"))
+        assertTrue(spoken.diceRollSummary!!.contains("2d6=2+2 + wisdom 4 = 8 vs 9"))
     }
 
     // ------------------------------------------------------------------
@@ -755,17 +895,20 @@ class TurnOrchestratorTest {
             toNodeId = NODE_RIVER,
         )
 
-        val orchestrator = orchestrator(store, FakeDiceRoller(5, 4))
+        val orchestrator = orchestrator(store, FakeDiceRoller()) // both checks pass: no damage dice
 
-        // Turn 1: d6=5 + 3 = 8 >= 8 → move to grove.
+        // Turn 1: 5 + 4 = 9, + STR 3 = 12 ≥ 8 → move to grove.
         prismProbabilities = mapOf(EXIT_101.toString() to 0.9, SarvamConfig.CUSTOM_INVESTIGATE_EXIT_ID to 0.1)
-        val first = orchestrator.runTurn(input()).asSpoken()
+        val firstAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        assertEquals(RollStage.EXIT, firstAwait.stage)
+        val first = orchestrator.resolveRoll(firstAwait.challengeId, listOf(5, 4)).asSpoken()
         assertEquals(NODE_GROVE, first.movedToNodeId)
         assertEquals(1, first.turnNumber)
 
-        // Turn 2: d6=4 + 3 = 7 >= 6 → move to river.
+        // Turn 2: 4 + 3 = 7, + STR 3 = 10 ≥ 6 → move to river.
         prismProbabilities = mapOf(EXIT_201.toString() to 0.9, SarvamConfig.CUSTOM_INVESTIGATE_EXIT_ID to 0.1)
-        val second = orchestrator.runTurn(input()).asSpoken()
+        val secondAwait = orchestrator.runTurn(input()).asAwaitingRoll()
+        val second = orchestrator.resolveRoll(secondAwait.challengeId, listOf(4, 3)).asSpoken()
         assertEquals(NODE_RIVER, second.movedToNodeId)
         assertEquals(2, second.turnNumber)
 
@@ -783,7 +926,10 @@ class TurnOrchestratorTest {
                 targetValue = 8,
             ),
         )
-        val result = orchestrator(store, FakeDiceRoller(5)).runTurn(input())
+        val orchestrator = orchestrator(store, FakeDiceRoller())
+        val awaiting = orchestrator.runTurn(input()).asAwaitingRoll()
+        // 5 + 4 = 9, + STR 3 = 12 ≥ 8 → moved; the TTS hop then fails (5xx).
+        val result = orchestrator.resolveRoll(awaiting.challengeId, listOf(5, 4))
 
         val spoken = result.asSpoken()
         assertEquals(TurnVerdict.MOVED, spoken.verdict)

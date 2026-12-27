@@ -11,13 +11,13 @@ enum class RuleType {
     /** No rule: the exit/pathway always succeeds, no dice involved. */
     NONE,
 
-    /** Pass if `diceRoll + statUsed >= targetValue`. */
+    /** Pass if `2d6 + statUsed >= targetValue` — the player rolls both dice. */
     THRESHOLD,
 
     /**
      * Track `progress_count` in `session_entity_states` until `attemptsRequired`
-     * distinct players each pass `diceRoll >= targetValue` (e.g. a closing door that
-     * the next 2 players must hold at 20+).
+     * distinct players each pass `2d6 + statUsed >= targetValue` (e.g. a closing
+     * door that the next 2 players must each hold at 12+).
      */
     COUNTDOWN_THRESHOLD,
 
