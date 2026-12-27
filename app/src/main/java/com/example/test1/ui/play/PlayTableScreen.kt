@@ -69,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -141,6 +142,14 @@ private const val NARRATION_ROLL_MS = 320
  * more words are coming.
  */
 private const val NARRATION_ROLL_PEEK_DP = 8
+
+/**
+ * How much the remembered narration dims while the mic is armed or the turn
+ * is weighed — present but unmistakably past tense. The dim is purely visual
+ * (alpha never affects layout), so the zone keeps its exact height and the
+ * player cards never slide out from under a finger that is still holding.
+ */
+private const val SNAPSHOT_DIM_ALPHA = 0.45f
 
 /**
  * The Play Table — D6's three zones, laid out as ONE globally scrollable
@@ -481,20 +490,46 @@ private fun NarrationZone(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            is TurnPhase.Listening -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("Listening…", style = MaterialTheme.typography.bodyMedium)
-                            }
-
-                            is TurnPhase.Processing -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("The Sutradhar weighs your words…", style = MaterialTheme.typography.bodyMedium)
+                            is TurnPhase.Listening, is TurnPhase.Processing -> {
+                                // While the mic is armed or the turn is
+                                // weighed, keep the last narration on the
+                                // board — dimmed — instead of collapsing: a
+                                // shrinking zone would slide the player cards
+                                // out from under a finger that is still
+                                // holding, and the armed hold would be
+                                // cancelled. Same call site (same slot) as
+                                // the Spoken branch below, so the crest's
+                                // expand/collapse state and the zone's exact
+                                // height survive the switch. The very first
+                                // turn has nothing to remember yet: the plain
+                                // listening row.
+                                val snapshot = state.lastSpoken
+                                if (snapshot != null) {
+                                    SpokenNarration(
+                                        spoken = snapshot,
+                                        lastRoll = state.lastRoll,
+                                        playback = state.narrationPlayback,
+                                        onReplayNarration = onReplayNarration,
+                                        status = if (phase is TurnPhase.Listening) {
+                                            "Listening…"
+                                        } else {
+                                            "The Sutradhar weighs your words…"
+                                        },
+                                        modifier = Modifier.alpha(SNAPSHOT_DIM_ALPHA),
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            if (phase is TurnPhase.Listening) "Listening…"
+                                            else "The Sutradhar weighs your words…",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
                             }
 
                             is TurnPhase.AwaitingRoll -> Text(
@@ -516,65 +551,12 @@ private fun NarrationZone(
                             )
 
                             is TurnPhase.Spoken -> {
-                                val playback = state.narrationPlayback
-                                // While a clip plays (or an echo replays), the playback
-                                // text takes over the narration slot with the word being
-                                // spoken highlighted; otherwise plain narration.
-                                val narrationLine = playback?.text ?: phase.narration
-                                val narrationTurn = playback?.turnNumber ?: phase.turnNumber
-                                NarrationText(
-                                    text = narrationLine,
-                                    playback = playback,
-                                    onReplay = { onReplayNarration(it, narrationTurn) },
+                                SpokenNarration(
+                                    spoken = phase,
+                                    lastRoll = state.lastRoll,
+                                    playback = state.narrationPlayback,
+                                    onReplayNarration = onReplayNarration,
                                 )
-                                if (phase.subtitle.isNotBlank() && playback?.turnNumber == null) {
-                                    Text(
-                                        phase.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                // The explicit replay cue: replay icon + label.
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    IconButton(
-                                        onClick = { onReplayNarration(narrationLine, narrationTurn) },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_replay),
-                                            contentDescription = "Replay narration",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    Text(
-                                        playback?.turnNumber?.let { "An echo from turn $it — tap to hear it again" }
-                                            ?: "Replay narration (tap to hear)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontStyle = FontStyle.Italic,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                // The round's retained roll: the two genuine
-                                // faces stay readable through the verdict —
-                                // and the crest toggle collapses/re-opens the
-                                // card — until the next turn begins.
-                                state.lastRoll?.let { roll ->
-                                    RetainedRollCard(
-                                        roll = roll,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                phase.hazard?.let { hazard ->
-                                    HazardCard(hazard)
-                                }
                             }
                         }
                     }
@@ -605,6 +587,90 @@ private fun NarrationZone(
                 )
             }
         }
+    }
+}
+
+/**
+ * The narration the Sutradhar has spoken — the five-line viewport, the
+ * subtitle, the replay cue, the round's retained roll, and any hazard
+ * warning. Drawn by the [TurnPhase.Spoken] branch and — dimmed, with the
+ * live status in the replay row — by the Listening/Processing branches from
+ * the ViewModel's snapshot, so the zone never collapses its height under a
+ * finger that is still holding a card (see [PlayTableUiState.lastSpoken]).
+ *
+ * @param status non-null while the mic is armed or the turn is weighed: the
+ *   replay row carries the live status in place of the replay cue (same row,
+ *   same height) and replay is muted so no clip competes with the mic.
+ */
+@Composable
+private fun SpokenNarration(
+    spoken: TurnPhase.Spoken,
+    lastRoll: DiceRollRecord?,
+    playback: NarrationPlaybackUi?,
+    onReplayNarration: (String, Int?) -> Unit,
+    status: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    // While a clip plays (or an echo replays), the playback text takes over
+    // the narration slot with the word being spoken highlighted; otherwise
+    // plain narration.
+    val narrationLine = playback?.text ?: spoken.narration
+    val narrationTurn = playback?.turnNumber ?: spoken.turnNumber
+    NarrationText(
+        text = narrationLine,
+        playback = playback,
+        onReplay = { if (status == null) onReplayNarration(it, narrationTurn) },
+    )
+    if (spoken.subtitle.isNotBlank() && playback?.turnNumber == null) {
+        Text(
+            spoken.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    // The explicit replay cue: replay icon + label. While the snapshot is
+    // dimmed the label carries the live status instead and the icon is
+    // disabled — same row, no height change.
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(
+            onClick = { onReplayNarration(narrationLine, narrationTurn) },
+            enabled = status == null,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_replay),
+                contentDescription = "Replay narration",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Text(
+            status
+                ?: playback?.turnNumber?.let { "An echo from turn $it — tap to hear it again" }
+                ?: "Replay narration (tap to hear)",
+            style = MaterialTheme.typography.labelSmall,
+            fontStyle = FontStyle.Italic,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    // The round's retained roll: the two genuine faces stay readable through
+    // the verdict — and the crest toggle collapses/re-opens the card — until
+    // the next turn begins.
+    lastRoll?.let { roll ->
+        RetainedRollCard(
+            roll = roll,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    spoken.hazard?.let { hazard ->
+        HazardCard(hazard)
     }
 }
 

@@ -201,6 +201,15 @@ data class PlayTableUiState(
      * begun"), dismissed by the player. One-shot per session.
      */
     val showFirstTurnBanner: Boolean = false,
+    /**
+     * Snapshot of the last narration the Sutradhar spoke. While the mic is
+     * armed ([TurnPhase.Listening]) or the turn is being weighed
+     * ([TurnPhase.Processing]), the narration zone keeps this on the board —
+     * dimmed — instead of collapsing: a shrinking zone would slide the player
+     * cards out from under a finger that is still holding the card, and the
+     * armed hold would be cancelled.
+     */
+    val lastSpoken: TurnPhase.Spoken? = null,
 )
 
 /**
@@ -276,6 +285,14 @@ class PlayTableViewModel(
     private val _typedDraft = MutableStateFlow("")
 
     private val _phase = MutableStateFlow<TurnPhase>(TurnPhase.Idle)
+
+    /**
+     * The last spoken narration, snapshotted the moment it lands — the
+     * narration zone draws it (dimmed) through Listening/Processing so the
+     * page height never collapses under a held finger. See
+     * [PlayTableUiState.lastSpoken].
+     */
+    private val _lastSpoken = MutableStateFlow<TurnPhase.Spoken?>(null)
 
     /**
      * First-turn banner, one-shot per session: raised when turn 1 commits,
@@ -398,6 +415,12 @@ class PlayTableViewModel(
             }
             .combine(_phase) { state, phase ->
                 state.copy(phase = phase)
+            }
+            .combine(_lastSpoken) { state, spoken ->
+                // The remembered narration — the zone keeps it on the board
+                // (dimmed) while the mic is armed or the turn is weighed, so
+                // the layout never collapses under a held finger.
+                state.copy(lastSpoken = spoken)
             }
             .combine(_dmPhoto) { state, photo ->
                 state.copy(dmPhoto = photo)
@@ -772,13 +795,18 @@ class PlayTableViewModel(
             null
         }
 
-        _phase.value = TurnPhase.Spoken(
+        val spoken = TurnPhase.Spoken(
             narration = result.narration,
             subtitle = PlayTableLogic.subtitleFor(result.narration),
             dice = result.diceRollSummary?.let { DiceWidgetUi(it, targetValue = null) },
             hazard = hazard,
             turnNumber = result.turnNumber,
         )
+        _phase.value = spoken
+        // Snapshot for the narration zone: through the next Listening /
+        // Processing phases it keeps the board's height stable (dimmed),
+        // so a held finger never loses its card mid-hold.
+        _lastSpoken.value = spoken
 
         // The first turn itself carries the banner — the saga has begun,
         // and the table says so out loud (on screen) the moment it lands.
