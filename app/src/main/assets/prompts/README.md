@@ -6,7 +6,7 @@ trailing whitespace). Tune the wording freely — this folder is the single
 source of truth for what the models are told.
 
 Files are bundled into the APK under `assets/prompts/` and loaded by
-`com.example.test1.game.prompts.AssetPromptSource`. **Edit → rebuild →
+`com.jt.dnd.game.prompts.AssetPromptSource`. **Edit → rebuild →
 reinstall**; there is no runtime override.
 
 ## Files

@@ -30,13 +30,13 @@ val geminiApiKey: String = providers.gradleProperty("GEMINI_API_KEY").orNull
     ?: ""
 
 android {
-    namespace = "com.example.test1"
+    namespace = "com.jt.dnd"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.test1"
+        applicationId = "com.jt.dnd"
         minSdk = 34
         targetSdk = 37
         versionCode = 1

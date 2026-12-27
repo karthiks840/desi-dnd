@@ -201,7 +201,7 @@ flowchart LR
 ## Project structure
 
 ```
-app/src/main/java/com/example/test1/
+app/src/main/java/com/jt/dnd/
 ├── data/
 │   ├── local/          Room: entities, DAOs, converters, demo seeder
 │   └── remote/         Sarvam client (STT, prism, chat, TTS), DTOs, error mapper
