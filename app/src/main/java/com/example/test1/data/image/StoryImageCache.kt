@@ -27,6 +27,11 @@ object ReadyImages {
         _readyNodeIds.update { it + nodeId }
     }
 
+    /** Unpublish a node id — called when the size cap evicts its file. */
+    fun markGone(nodeId: Long) {
+        _readyNodeIds.update { it - nodeId }
+    }
+
     /** Replace the whole set — used by the startup disk refresh. */
     fun replaceAll(nodeIds: Set<Long>) {
         _readyNodeIds.value = nodeIds
@@ -51,6 +56,9 @@ class StoryImageCache private constructor(private val root: File) {
     companion object {
         private const val ROOT_DIR_NAME = "story_images"
         private const val TMP_SUFFIX = ".tmp"
+
+        /** Size cap: oldest scene paintings beyond this count are evicted. */
+        private const val MAX_CACHED_FILES = 32
 
         fun forContext(context: Context): StoryImageCache =
             StoryImageCache(File(context.filesDir, ROOT_DIR_NAME))
@@ -90,7 +98,27 @@ class StoryImageCache private constructor(private val root: File) {
                 tmp.delete()
             }
             ReadyImages.markReady(nodeId)
+            evictOverCap()
         }
+
+    /**
+     * Size cap guard across all story folders: keep at most
+     * [MAX_CACHED_FILES] scene paintings on disk. Oldest files
+     * (by last-modified) go first and are unpublished from [ReadyImages].
+     */
+    private fun evictOverCap() {
+        val files = root.listFiles { file: File -> file.isDirectory }.orEmpty()
+            .flatMap { dir ->
+                dir.listFiles { file: File -> file.name.endsWith(".png") }.orEmpty().asList()
+            }
+            .sortedBy { it.lastModified() }
+        val excess = files.size - MAX_CACHED_FILES
+        if (excess <= 0) return
+        files.take(excess).forEach { file ->
+            runCatching { file.delete() }
+            file.name.removeSuffix(".png").toLongOrNull()?.let(ReadyImages::markGone)
+        }
+    }
 
     /**
      * Startup refresh: scan the cache tree and publish every node id that
@@ -113,4 +141,11 @@ class StoryImageCache private constructor(private val root: File) {
             ReadyImages.replaceAll(ids)
             ids
         }
+
+    /** File count + total bytes across all story folders — diagnostics readout. */
+    suspend fun diskStats(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val files = root.listFiles { file: File -> file.isDirectory }.orEmpty()
+            .flatMap { dir -> dir.listFiles { file: File -> file.name.endsWith(".png") }.orEmpty().asList() }
+        files.size to files.sumOf { it.length() }
+    }
 }

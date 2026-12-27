@@ -1,9 +1,9 @@
 package com.example.test1.ui.play
 
 import android.Manifest
-import android.graphics.Bitmap
 import android.os.VibrationEffect
 import android.os.VibratorManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +54,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +81,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -91,8 +95,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.test1.BuildConfig
 import com.example.test1.R
+import com.example.test1.ui.AppGraph
+import com.example.test1.ui.diagnostics.Diagnostics
 import com.example.test1.ui.model.DiceRollRecord
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.round
 import kotlin.random.Random
 import kotlinx.coroutines.coroutineScope
@@ -113,6 +123,12 @@ private const val HOLD_TO_RECORD_MS = 2_000L
 
 /** Length of the arm vibration — long enough to feel, short enough not to annoy. */
 private const val ARM_VIBRATION_MS = 80L
+
+/** Short tick when the dice settle — the moment to feel, not to stare. */
+private const val DICE_SETTLE_VIBRATION_MS = 30L
+
+/** Short tick for a phase the table must not be missed by ear alone. */
+private const val PHASE_TICK_VIBRATION_MS = 25L
 
 /** How many lines of narration are visible at once (the roll-over window). */
 private const val NARRATION_VISIBLE_LINES = 5
@@ -148,6 +164,8 @@ fun PlayTableScreen(
     val state by viewModel.uiState.collectAsState()
     val typedDraft by viewModel.typedDraft.collectAsState()
 
+    val context = LocalContext.current
+
     var micGranted by remember { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -156,16 +174,51 @@ fun PlayTableScreen(
         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    // One camera launcher per capture target; the captured Bitmap lands in
-    // the ViewModel's UI-only avatar map (never the DB).
+    // One camera target at a time; the captured Bitmap lands in the
+    // ViewModel's UI-only avatar map (never the DB). The capture sheet
+    // never requests permission itself — CAMERA is asked for here, on the
+    // first tap of a portrait; already-granted launches call back at once.
     var cameraTargetPlayerId by remember { mutableStateOf<Long?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicturePreview(),
-    ) { bitmap: Bitmap? ->
-        val target = cameraTargetPlayerId
-        cameraTargetPlayerId = null
-        if (bitmap != null && target != null) viewModel.setAvatar(target, bitmap)
+    var showCameraCapture by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showCameraCapture = true
+        } else {
+            cameraTargetPlayerId = null
+            Toast.makeText(
+                context,
+                "Camera permission is needed for a selfie avatar",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
+
+    // Haptic ticks for the moments the table must not be missed by ear
+    // alone: the roll prompt, the verdict (narration), a failure. The 2 s
+    // PTT arm keeps its own deliberate buzz (see PlayerCard), so Listening
+    // is intentionally not ticked here.
+    val vibrator = context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    var lastHapticPhase by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.phase) {
+        val key = when (state.phase) {
+            is TurnPhase.AwaitingRoll -> "awaiting-roll"
+            is TurnPhase.Spoken -> "spoken"
+            is TurnPhase.Failed -> "failed"
+            else -> null
+        }
+        val previous = lastHapticPhase
+        lastHapticPhase = key ?: previous
+        if (key != null && previous != key) {
+            vibrator?.vibrate(
+                VibrationEffect.createOneShot(PHASE_TICK_VIBRATION_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+            )
+        }
+    }
+
+    // Debug-only drawer over the failure journal (top-bar action toggles it).
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     // DM portrait: gallery pick (photo picker needs no permissions); the
     // decoded Bitmap lands in the ViewModel's UI-only photo (never the DB).
@@ -184,6 +237,16 @@ fun PlayTableScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
+                actions = {
+                    // Debug builds only: the failure journal drawer. Release
+                    // builds never see this action — Sarvam/Gemini failures
+                    // stay silent on the UI by design, but diagnosable.
+                    if (BuildConfig.DEBUG) {
+                        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                            Text("Diagnostics", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -197,6 +260,14 @@ fun PlayTableScreen(
                 // player cards or the tabs off-screen again.
                 .verticalScroll(rememberScrollState()),
         ) {
+            // Debug-only failure journal: the swallowed Sarvam/Gemini
+            // failures the table never shows, plus both image caches'
+            // on-disk footprint.
+            if (BuildConfig.DEBUG && showDiagnostics) {
+                DiagnosticsPanel(onClose = { showDiagnostics = false })
+                Spacer(Modifier.height(8.dp))
+            }
+
             // ------------------------------------------------- TOP zone
             NarrationZone(
                 state = state,
@@ -214,8 +285,38 @@ fun PlayTableScreen(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // --------------------------------------------- MIDDLE zone
+            // The first turn of a saga deserves a nudge: the hold-to-talk
+            // gate is new here, and the tale is already underway. Raised by
+            // the ViewModel when the first narration is spoken; one tap
+            // lowers it for good (this saga never shows it again).
+            if (state.showFirstTurnBanner) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Your first turn — hold a card for 2 s, then speak your deed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = viewModel::dismissFirstTurnBanner) {
+                            Text("Got it", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             Text(
-                "Push to talk — hold a card for 2 s, then speak your deed",
+                "Push to talk — hold a card for 2 s, then speak your deed · tap a portrait for a selfie",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -237,7 +338,7 @@ fun PlayTableScreen(
                         onCancel = { viewModel.cancelListening() },
                         onCamera = {
                             cameraTargetPlayerId = card.playerId
-                            cameraLauncher.launch(null)
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         },
                     )
                 }
@@ -277,6 +378,23 @@ fun PlayTableScreen(
             // simply takes the height its content needs.
             FocusPanel(state = state, modifier = Modifier.fillMaxWidth())
         }
+    }
+
+    // The in-app front-camera capture sheet — opened by tapping a portrait
+    // (CAMERA permission already granted; the sheet never asks again).
+    if (showCameraCapture) {
+        FrontCameraCapture(
+            onPhoto = { bitmap ->
+                showCameraCapture = false
+                val target = cameraTargetPlayerId
+                cameraTargetPlayerId = null
+                if (target != null) viewModel.setAvatar(target, bitmap)
+            },
+            onDismiss = {
+                showCameraCapture = false
+                cameraTargetPlayerId = null
+            },
+        )
     }
 }
 
@@ -331,7 +449,7 @@ private fun NarrationZone(
                             artName = "sutradhar",
                             initials = "S",
                             size = 60.dp,
-                            contentDescription = "The Sutradhar — tap to choose a portrait",
+                            contentDescription = "The Sutradhar — tap to choose a portrait, long-press to remove it",
                         )
                     }
                     Text(
@@ -743,6 +861,10 @@ private fun DiceWidgetCard(
     val hopA = remember { mutableFloatStateOf(0f) }
     val hopB = remember { mutableFloatStateOf(0f) }
 
+    // The settle tick: a short buzz as the dice land — the one moment the
+    // roll is felt as much as seen. minSdk 34 ≥ API 31, always available.
+    val vibrator = LocalContext.current.getSystemService(VibratorManager::class.java)?.defaultVibrator
+
     // The whole roll lives in ONE coroutine keyed on rollId: hold → coast
     // (90 ms face flicker, the locked randomizer cadence) → decelerate →
     // land. A new press cancels this coroutine and starts a fresh one.
@@ -837,6 +959,9 @@ private fun DiceWidgetCard(
         // The dice have landed on the numbers the randomizer actually
         // produced: hand both genuine faces to the table. The ViewModel
         // judges exactly these values — it never re-rolls.
+        vibrator?.vibrate(
+            VibrationEffect.createOneShot(DICE_SETTLE_VIBRATION_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+        )
         onSettled(listOf(faceA, faceB))
     }
 
@@ -1384,14 +1509,13 @@ private fun PlayerCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             AvatarBadge(
                 card = card,
                 onCamera = onCamera,
-                enabled = card.isAlive,
                 holdProgress = holdProgress,
             )
             Text(
@@ -1439,10 +1563,17 @@ private fun PlayerCard(
 private fun AvatarBadge(
     card: PlayerCardUi,
     onCamera: () -> Unit,
-    enabled: Boolean,
     holdProgress: Float,
 ) {
-    Box(modifier = Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+    // Quick tap on the photo opens the front-camera capture sheet. The
+    // gesture cannot fight the card's 2 s hold-to-talk gate: this detector
+    // consumes the down in the Main pass (child → parent), so the card's
+    // awaitFirstDown(requireUnconsumed) simply skips it — a tap never arms
+    // the mic, and a hold on the card (outside the photo) still does.
+    val latestOnCamera by rememberUpdatedState(onCamera)
+    val tapLabel = "${card.displayName}'s avatar — tap to take a selfie"
+
+    Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
         // The hold-progress ring: gold sweeps around the avatar across the
         // 2 s arm window, then falls away the moment the press ends.
         if (holdProgress > 0f) {
@@ -1459,30 +1590,29 @@ private fun AvatarBadge(
                 )
             }
         }
-        CircularAvatar(
-            bitmap = card.avatar,
-            artName = card.className,
-            initials = card.heroName.firstOrNull()?.toString()
-                ?: card.displayName.firstOrNull()?.toString()
-                ?: "?",
-            size = 48.dp,
-            contentDescription = "${card.displayName}'s avatar",
-        )
-        // Camera badge — selfie avatars are UI-only, never persisted.
-        IconButton(
-            onClick = onCamera,
-            enabled = enabled,
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
+                .fillMaxSize()
+                .semantics {
+                    contentDescription = tapLabel
+                    // semantics onClick reports whether it consumed the
+                    // action; the tap detector below is the real gesture.
+                    onClick(label = "Take a selfie avatar") { latestOnCamera(); true }
+                }
+                .pointerInput(card.playerId) {
+                    detectTapGestures(onTap = { latestOnCamera() })
+                },
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_camera),
-                contentDescription = "Take a selfie avatar",
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(12.dp),
+            CircularAvatar(
+                bitmap = card.avatar,
+                artName = card.className,
+                initials = card.heroName.firstOrNull()?.toString()
+                    ?: card.displayName.firstOrNull()?.toString()
+                    ?: "?",
+                size = 42.dp,
+                // The tap Box above carries the description + action; the
+                // image itself stays decorative so TalkBack reads it once.
+                contentDescription = null,
             )
         }
     }
@@ -1649,4 +1779,105 @@ private fun MapTab(state: PlayTableUiState) {
             .fillMaxWidth()
             .padding(vertical = 8.dp),
     )
+}
+
+/**
+ * Debug-only failure journal drawer. Lists every swallowed Sarvam/Gemini
+ * failure the table never shows on the UI, plus both image caches'
+ * on-disk footprint. Nothing here ships in release builds — the top-bar
+ * action that opens it is gated on [BuildConfig.DEBUG].
+ */
+@Composable
+private fun DiagnosticsPanel(onClose: () -> Unit) {
+    val entries by Diagnostics.entries.collectAsState()
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    var storyCacheStats by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var responseCacheStats by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+
+    // Cache stats live on disk (IO); refresh whenever the journal grows so
+    // a freshly recorded failure is always seen next to a fresh footprint.
+    LaunchedEffect(entries.size) {
+        storyCacheStats = AppGraph.imageCache.diskStats()
+        responseCacheStats = AppGraph.responseImageCache.diskStats()
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Diagnostics",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    Diagnostics.clear()
+                    storyCacheStats = null
+                    responseCacheStats = null
+                }) {
+                    Text("Clear")
+                }
+                TextButton(onClick = onClose) {
+                    Text("Close")
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Story art cache: ${formatCacheStats(storyCacheStats)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Response art cache: ${formatCacheStats(responseCacheStats)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (entries.isEmpty()) {
+                Text(
+                    "No failures recorded — the table is healthy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    entries.forEach { entry ->
+                        Text(
+                            "${timeFormat.format(Date(entry.timestampMs))}  " +
+                                "[${entry.source}] ${entry.message}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Human-readable cache footprint for the drawer's stat lines. */
+private fun formatCacheStats(stats: Pair<Int, Long>?): String {
+    if (stats == null) return "reading…"
+    val (count, bytes) = stats
+    val kb = bytes / 1024
+    return if (kb >= 1024) {
+        "$count files · ${kb / 1024} MB"
+    } else {
+        "$count files · ${kb} KB"
+    }
 }

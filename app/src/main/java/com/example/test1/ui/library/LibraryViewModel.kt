@@ -3,10 +3,12 @@ package com.example.test1.ui.library
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.test1.data.local.dao.SagaRow
 import com.example.test1.data.local.entity.GenerationJob
 import com.example.test1.data.local.entity.Story
 import com.example.test1.model.GenStatus
 import com.example.test1.model.JobType
+import com.example.test1.model.SessionStatus
 import com.example.test1.ui.AppGraph
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +29,8 @@ data class LibraryEntry(
 
 data class LibraryUiState(
     val entries: List<LibraryEntry> = emptyList(),
+    /** Resumable campaigns for the "Your Sagas" shelf (newest first). */
+    val sagas: List<SagaRow> = emptyList(),
     val loading: Boolean = true,
 )
 
@@ -49,7 +53,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         combine(
             database.storyDao().observeAll(),
             database.generationJobDao().observeAll(),
-        ) { stories, jobs ->
+            database.sessionDao().observeSagaRows(
+                SessionStatus.ACTIVE,
+                SAGA_SHELF_LIMIT,
+            ),
+        ) { stories, jobs, sagas ->
             LibraryUiState(
                 entries = stories.map { story ->
                     LibraryEntry(
@@ -58,6 +66,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                         statusLine = statusLineFor(story, jobs),
                     )
                 },
+                sagas = sagas,
                 loading = false,
             )
         }.stateIn(
@@ -87,11 +96,36 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { database.storyDao().updateRating(storyId, rating) }
     }
 
+    /** Mark a saga finished from the shelf's long-press menu. */
+    fun completeSaga(sessionId: Long) {
+        viewModelScope.launch {
+            database.sessionDao().updateStatus(
+                sessionId,
+                SessionStatus.COMPLETED,
+                System.currentTimeMillis(),
+            )
+        }
+    }
+
+    /** Abandon a saga from the shelf's long-press menu. */
+    fun abandonSaga(sessionId: Long) {
+        viewModelScope.launch {
+            database.sessionDao().updateStatus(
+                sessionId,
+                SessionStatus.ABANDONED,
+                System.currentTimeMillis(),
+            )
+        }
+    }
+
     fun consumeEvent() {
         _events.value = null
     }
 
     companion object {
+
+        /** How many resumable sagas the shelf shows before capping. */
+        const val SAGA_SHELF_LIMIT = 12
 
         /** Pure status-line mapping so the shelf copy is unit-testable. */
         fun statusLineFor(story: Story, jobs: List<GenerationJob>): String {
@@ -122,4 +156,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 sealed interface LibraryEvent {
     /** A story was created (or remixed); go watch it generate. */
     data class StoryCreated(val storyId: Long) : LibraryEvent
+
+    /** Tap a saga row; jump straight back into its Play Table. */
+    data class ResumeSaga(val sessionId: Long) : LibraryEvent
 }

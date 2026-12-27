@@ -1,5 +1,6 @@
 package com.example.test1.ui.library
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.test1.data.local.dao.SagaRow
 import com.example.test1.data.local.entity.Story
 import com.example.test1.model.GenStatus
 
@@ -46,6 +48,7 @@ import com.example.test1.model.GenStatus
 fun LibraryScreen(
     onOpenProgress: (Long) -> Unit,
     onPlay: (Long) -> Unit,
+    onResumeSaga: (Long) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LibraryViewModel = viewModel(),
 ) {
@@ -59,11 +62,17 @@ fun LibraryScreen(
                 viewModel.consumeEvent()
                 onOpenProgress(event.storyId)
             }
+
+            is LibraryEvent.ResumeSaga -> {
+                viewModel.consumeEvent()
+                onResumeSaga(event.sessionId)
+            }
         }
     }
 
     var showNewStoryDialog by remember { mutableStateOf(false) }
     var remixTarget by remember { mutableStateOf<Story?>(null) }
+    var sagaMenuTarget by remember { mutableStateOf<SagaRow?>(null) }
 
     Scaffold(
         modifier = modifier,
@@ -83,6 +92,22 @@ fun LibraryScreen(
         ) {
             if (state.loading && state.entries.isEmpty()) {
                 item { Text("Consulting the archives…", style = MaterialTheme.typography.bodyMedium) }
+            }
+            if (state.sagas.isNotEmpty()) {
+                item {
+                    Text(
+                        "Your Sagas",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                items(state.sagas, key = { "saga-${it.sessionId}" }) { saga ->
+                    SagaCard(
+                        saga = saga,
+                        onResume = { onResumeSaga(saga.sessionId) },
+                        onLongPress = { sagaMenuTarget = saga },
+                    )
+                }
             }
             items(state.entries, key = { it.story.id }) { entry ->
                 StoryCard(
@@ -115,6 +140,66 @@ fun LibraryScreen(
             },
             onDismiss = { remixTarget = null },
         )
+    }
+
+    sagaMenuTarget?.let { saga ->
+        AlertDialog(
+            onDismissRequest = { sagaMenuTarget = null },
+            title = { Text(saga.sessionName) },
+            text = { Text("What should become of this saga?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    sagaMenuTarget = null
+                    viewModel.completeSaga(saga.sessionId)
+                }) { Text("Mark complete") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    sagaMenuTarget = null
+                    viewModel.abandonSaga(saga.sessionId)
+                }) { Text("Abandon") }
+            },
+        )
+    }
+}
+
+/**
+ * One resumable campaign row. Tap resumes the saga; long-press opens the
+ * complete/abandon menu. Compact: name over story·scene context.
+ */
+@Composable
+private fun SagaCard(
+    saga: SagaRow,
+    onResume: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onResume, onLongClick = onLongPress),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                saga.sessionName,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val scene = saga.currentNodeTitle
+            Text(
+                buildString {
+                    append(saga.storyTitle)
+                    if (scene != null) {
+                        append(" · ")
+                        append(scene)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

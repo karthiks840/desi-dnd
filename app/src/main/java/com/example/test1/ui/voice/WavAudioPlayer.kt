@@ -1,7 +1,9 @@
 package com.example.test1.ui.voice
 
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.util.Log
 import java.nio.ByteBuffer
@@ -22,7 +24,14 @@ import kotlinx.coroutines.flow.asStateFlow
  * the UI derives per-word timing from the total duration (see
  * NarrationTimeline); the player only reports the real playhead position.
  */
-class WavAudioPlayer {
+class WavAudioPlayer(
+    /**
+     * Optional audio-focus manager. Null in unit tests (focus calls are
+     * skipped); the app passes the application [AudioManager] so narration
+     * ducks any background audio while it speaks instead of mixing with it.
+     */
+    private val audioManager: AudioManager? = null,
+) {
 
     /** One playing clip: which one it is, how long it runs, how far along. */
     data class NarrationClip(
@@ -43,6 +52,9 @@ class WavAudioPlayer {
     @Volatile
     private var generation = 0
 
+    /** The focus request currently held, released in [stop] or on clip end. */
+    private var focusRequest: AudioFocusRequest? = null
+
     fun play(clipId: Long, wavBytes: ByteArray) {
         if (wavBytes.isEmpty()) return
         stop()
@@ -50,6 +62,7 @@ class WavAudioPlayer {
             Log.w(TAG, "Unparseable WAV payload; skipping playback")
             return
         }
+        requestAudioFocus()
         // 16-bit mono PCM: one frame is two bytes.
         val totalMs = (pcm.data.size.toLong() * 1000L / (pcm.sampleRate * 2L))
             .toInt()
@@ -103,6 +116,7 @@ class WavAudioPlayer {
                 if (mine == generation) {
                     track = null
                     _clip.value = null
+                    abandonAudioFocus()
                 }
             }
         }
@@ -118,6 +132,36 @@ class WavAudioPlayer {
         }
         track = null
         _clip.value = null
+        abandonAudioFocus()
+    }
+
+    /** Duck (not steal) focus while narration plays; never throws. */
+    private fun requestAudioFocus() {
+        val manager = audioManager ?: return
+        runCatching {
+            val request = AudioFocusRequest.Builder(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            )
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            focusRequest = request
+            manager.requestAudioFocus(request)
+        }.onFailure { Log.w(TAG, "Audio focus request failed", it) }
+    }
+
+    /** Release the focus request if we hold one; null-safe for tests. */
+    private fun abandonAudioFocus() {
+        val manager = audioManager ?: return
+        val request = focusRequest ?: return
+        focusRequest = null
+        runCatching { manager.abandonAudioFocusRequest(request) }
+            .onFailure { Log.w(TAG, "Audio focus abandon failed", it) }
     }
 
     internal data class Pcm(val data: ByteArray, val sampleRate: Int)

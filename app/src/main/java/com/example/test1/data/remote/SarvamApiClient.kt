@@ -29,6 +29,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headers
 import io.ktor.http.headersOf
 import java.util.Base64
+import kotlinx.coroutines.delay
 
 /**
  * Single gateway to every Sarvam endpoint used by Dharma & Dice:
@@ -49,6 +50,15 @@ class SarvamApiClient(
     /** Convenience factory for production wiring (uses the shared client). */
     companion object {
         private const val TAG = "SarvamApiClient"
+
+        /** Total tries per request: the initial call plus one retry. */
+        private const val MAX_ATTEMPTS = 2
+
+        /** Backoff base; the nth retry waits BASE × n milliseconds. */
+        private const val BASE_RETRY_DELAY_MS = 700L
+
+        /** A server Retry-After hint above this is a dead end, not a blip. */
+        private const val MAX_RETRY_AFTER_SECONDS = 8L
 
         fun create(apiKey: String = BuildConfig.SARVAM_API_KEY): SarvamApiClient =
             SarvamApiClient(SarvamHttpClientFactory.shared(), apiKey)
@@ -99,8 +109,11 @@ class SarvamApiClient(
             },
         )
 
-        val response = postForm(SarvamConfig.PATH_SPEECH_TO_TEXT, multipart)
-        return decodeJson<SttResponse>(response, "speech-to-text")
+        return postFormAndDecode<SttResponse>(
+            SarvamConfig.PATH_SPEECH_TO_TEXT,
+            multipart,
+            "speech-to-text",
+        )
     }
 
     // --- prism intent routing ---------------------------------------------------
@@ -147,8 +160,11 @@ class SarvamApiClient(
             ),
         )
 
-        val response = postJson(SarvamConfig.PATH_SYSTEM_ONE, request)
-        val parsed = decodeJson<PrismResponse>(response, "systemone")
+        val parsed = postJsonAndDecode<PrismRequest, PrismResponse>(
+            SarvamConfig.PATH_SYSTEM_ONE,
+            request,
+            "systemone",
+        )
         return resolveRouting(parsed, SarvamConfig.INTENT_QUESTION_ID)
     }
 
@@ -246,8 +262,11 @@ class SarvamApiClient(
                     "body=${SarvamHttpClientFactory.json.encodeToString(preview)}",
             )
         }
-        val response = postJson(SarvamConfig.PATH_TEXT_TO_SPEECH, request)
-        val parsed = decodeJson<TtsResponse>(response, "text-to-speech")
+        val parsed = postJsonAndDecode<TtsRequest, TtsResponse>(
+            SarvamConfig.PATH_TEXT_TO_SPEECH,
+            request,
+            "text-to-speech",
+        )
 
         if (parsed.audios.isEmpty()) {
             throw SarvamException.MalformedResponseException("text-to-speech returned zero audio chunks")
@@ -279,8 +298,11 @@ class SarvamApiClient(
         messages: List<ChatMessage>,
     ): String {
         val request = ChatCompletionRequest(model = model, messages = messages)
-        val response = postJson(SarvamConfig.PATH_CHAT_COMPLETIONS, request)
-        val parsed = decodeJson<ChatCompletionResponse>(response, "chat/completions")
+        val parsed = postJsonAndDecode<ChatCompletionRequest, ChatCompletionResponse>(
+            SarvamConfig.PATH_CHAT_COMPLETIONS,
+            request,
+            "chat/completions",
+        )
         return parsed.choices.firstOrNull()?.message?.content?.takeIf { it.isNotBlank() }
             ?: throw SarvamException.MalformedResponseException(
                 "chat/completions returned no message content " +
@@ -316,6 +338,90 @@ class SarvamApiClient(
                 setBody(body)
             }
         }
+    }
+
+    /**
+     * POST a JSON body and decode the reply, with ONE bounded retry on
+     * transient failures (network blips, 429/503 with a short Retry-After,
+     * model overload, 5xx). The retry wraps post AND decode together: a 5xx
+     * arrives as a normal [HttpResponse] and only throws inside [decodeJson]
+     * via the error mapper, so retrying the request alone would miss it.
+     * Everything else — bad key, exhausted quota, malformed body,
+     * cancellation — rethrows immediately.
+     *
+     * Two reified parameters because the request DTO and the response DTO
+     * are different types: [Req] flows into [postJson]'s serializer, [Res]
+     * into [decodeJson]'s.
+     */
+    private suspend inline fun <reified Req : Any, reified Res : Any> postJsonAndDecode(
+        path: String,
+        body: Req,
+        label: String,
+    ): Res {
+        var attempt = 0
+        while (true) {
+            try {
+                return decodeJson<Res>(postJson(path, body), label)
+            } catch (e: SarvamException) {
+                val waitMs = retryDelayMs(e, attempt) ?: throw e
+                Log.w(
+                    TAG,
+                    "$label attempt ${attempt + 1} failed " +
+                        "(${e::class.java.simpleName}); retrying in ${waitMs}ms",
+                )
+                delay(waitMs)
+                attempt += 1
+            }
+        }
+    }
+
+    /** Multipart twin of [postJsonAndDecode] — same retry policy, same reasons. */
+    private suspend inline fun <reified T : Any> postFormAndDecode(
+        path: String,
+        body: OutgoingContent,
+        label: String,
+    ): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return decodeJson<T>(postForm(path, body), label)
+            } catch (e: SarvamException) {
+                val waitMs = retryDelayMs(e, attempt) ?: throw e
+                Log.w(
+                    TAG,
+                    "$label attempt ${attempt + 1} failed " +
+                        "(${e::class.java.simpleName}); retrying in ${waitMs}ms",
+                )
+                delay(waitMs)
+                attempt += 1
+            }
+        }
+    }
+
+    /**
+     * How long to wait before the next attempt, or null to rethrow now.
+     * Only transient classes retry, at most [MAX_ATTEMPTS] tries total. A
+     * [SarvamException.RateLimitedException]'s server hint is honored only
+     * when small ([MAX_RETRY_AFTER_SECONDS]) — a long wait means the quota
+     * window is gone and stalling the turn is worse than failing it.
+     */
+    private fun retryDelayMs(e: SarvamException, attempt: Int): Long? {
+        if (attempt + 1 >= MAX_ATTEMPTS) return null
+        if (e is SarvamException.RateLimitedException) {
+            val retryAfter = e.retryAfterSeconds
+            if (retryAfter != null) {
+                return if (retryAfter in 1..MAX_RETRY_AFTER_SECONDS) {
+                    retryAfter * 1_000L
+                } else {
+                    null
+                }
+            }
+        }
+        val transient = e is SarvamException.NetworkException ||
+            e is SarvamException.RateLimitedException ||
+            e is SarvamException.ModelOverloadedException ||
+            e is SarvamException.ServerException
+        return if (transient) BASE_RETRY_DELAY_MS * (attempt + 1) else null
     }
 
     /**

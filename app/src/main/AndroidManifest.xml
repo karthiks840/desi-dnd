@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Haptic confirmation that PTT recording armed after the 2 s hold. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Front-camera selfie for player avatars (CameraX preview overlay). -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:name=".DharmaDiceApp"

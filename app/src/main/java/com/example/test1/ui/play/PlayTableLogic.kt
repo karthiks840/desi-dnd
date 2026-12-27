@@ -116,4 +116,49 @@ object PlayTableLogic {
         }
         return "$trial Roll the dice."
     }
+
+    // ------------------------------------------------- campaign start intro
+
+    /**
+     * The campaign-start audio intro — spoken once per session when the
+     * table opens. It does three beats in order: names the two AIs sharing
+     * the table (Sarvam = voice, Gemini = art), hooks the campaign with the
+     * story's own opening line, then hands the table back to the players
+     * for the first challenge. Templated, never LLM-written: free, instant
+     * and identical every time (the TTS clip is cached like any other).
+     *
+     * [storyContext] is the story's backstory (or setting as fallback); only
+     * its first sentence is used so the intro stays a brief hook.
+     */
+    fun campaignIntroText(sessionName: String, storyContext: String?): String {
+        val hook = storyContext
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { context ->
+                val sentenceEnd = context.indexOfFirst { it == '.' || it == '!' || it == '?' }
+                val firstSentence = if (sentenceEnd > 0) {
+                    context.substring(0, sentenceEnd + 1)
+                } else {
+                    context
+                }
+                val trimmed = if (firstSentence.length <= CAMPAIGN_HOOK_MAX_CHARS) {
+                    firstSentence
+                } else {
+                    firstSentence.take(CAMPAIGN_HOOK_MAX_CHARS - 1).trimEnd() + "…"
+                }
+                " Now, the saga begins: $trimmed"
+            }
+            .orEmpty()
+        return "Welcome, travelers, to $sessionName! " +
+            "Two AIs share this table. Sarvam AI is the voice of the table — " +
+            "it listens to your push-to-talk, routes your intents, and speaks " +
+            "every outcome aloud. Gemini paints the scenes — fresh artwork " +
+            "drawn for each moment you reach." +
+            hook +
+            " When you are ready, hold your card and speak your first deed — " +
+            "the dice await."
+    }
+
+    /** Longest the story hook may run before it is trimmed. */
+    private const val CAMPAIGN_HOOK_MAX_CHARS = 220
 }

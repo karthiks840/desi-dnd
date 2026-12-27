@@ -27,6 +27,11 @@ object ReadyResponseArt {
         _readyKeys.update { it + key }
     }
 
+    /** Unpublish a key — called when the size cap evicts its file. */
+    fun markGone(key: String) {
+        _readyKeys.update { it - key }
+    }
+
     /** Replace the whole set — used by the startup disk refresh. */
     fun replaceAll(keys: Set<String>) {
         _readyKeys.value = keys
@@ -51,6 +56,9 @@ class ResponseImageCache private constructor(private val root: File) {
     companion object {
         private const val ROOT_DIR_NAME = "response_images"
         private const val TMP_SUFFIX = ".tmp"
+
+        /** Size cap: oldest paintings beyond this count are evicted on write. */
+        private const val MAX_CACHED_FILES = 32
 
         fun forContext(context: Context): ResponseImageCache =
             ResponseImageCache(File(context.filesDir, ROOT_DIR_NAME))
@@ -89,7 +97,26 @@ class ResponseImageCache private constructor(private val root: File) {
                 tmp.delete()
             }
             ReadyResponseArt.markReady(key)
+            evictOverCap()
         }
+
+    /**
+     * Size cap guard: keep at most [MAX_CACHED_FILES] paintings on disk so
+     * a long campaign can't grow `filesDir` without bound. Oldest files
+     * (by last-modified) go first and are unpublished from [ReadyResponseArt]
+     * so the UI forgets art that no longer exists on disk.
+     */
+    private fun evictOverCap() {
+        val files = root.listFiles { file -> file.name.endsWith(".png") }
+            .orEmpty()
+            .sortedBy { it.lastModified() }
+        val excess = files.size - MAX_CACHED_FILES
+        if (excess <= 0) return
+        files.take(excess).forEach { file ->
+            runCatching { file.delete() }
+            ReadyResponseArt.markGone(file.name.removeSuffix(".png"))
+        }
+    }
 
     /**
      * Startup refresh: scan the cache directory and publish every key that
@@ -104,4 +131,10 @@ class ResponseImageCache private constructor(private val root: File) {
             ReadyResponseArt.replaceAll(keys)
             keys
         }
+
+    /** File count + total bytes on disk — the diagnostics drawer's readout. */
+    suspend fun diskStats(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val files = root.listFiles { file -> file.name.endsWith(".png") }.orEmpty()
+        files.size to files.sumOf { it.length() }
+    }
 }

@@ -1,6 +1,11 @@
 package com.example.test1.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -8,6 +13,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.test1.ui.library.GenerationProgressScreen
 import com.example.test1.ui.library.LibraryScreen
+import com.example.test1.ui.onboarding.OnboardingScreen
+import com.example.test1.ui.onboarding.OnboardingStore
 import com.example.test1.ui.play.PlayTableScreen
 import com.example.test1.ui.setup.SessionSetupScreen
 
@@ -18,9 +25,26 @@ import com.example.test1.ui.setup.SessionSetupScreen
  *  progress/{storyId} — generation watch for one story
  *  setup/{storyId}    — session setup table for one story
  *  play/{sessionId}   — the three-zone Play Table
+ *
+ * On first launch the welcome slides gate everything; the flag is kept in
+ * SharedPreferences ([OnboardingStore]) so no Room schema is involved.
  */
 @Composable
 fun DharmaDiceNavHost() {
+    val context = LocalContext.current
+    var showOnboarding by remember {
+        mutableStateOf(!OnboardingStore.isOnboardingDone(context))
+    }
+    if (showOnboarding) {
+        OnboardingScreen(
+            onFinished = {
+                OnboardingStore.markOnboardingDone(context)
+                showOnboarding = false
+            },
+        )
+        return
+    }
+
     val navController = rememberNavController()
 
     NavHost(navController = navController, startDestination = Routes.LIBRARY) {
@@ -30,6 +54,9 @@ fun DharmaDiceNavHost() {
                     navController.navigate(Routes.progress(storyId))
                 },
                 onPlay = { storyId -> navController.navigate(Routes.setup(storyId)) },
+                onResumeSaga = { sessionId ->
+                    navController.navigate(Routes.play(sessionId))
+                },
             )
         }
 

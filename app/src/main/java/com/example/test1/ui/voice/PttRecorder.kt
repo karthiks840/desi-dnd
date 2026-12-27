@@ -152,6 +152,10 @@ class MediaRecorderPttRecorder(context: Context) : VoiceRecorder {
             it.setAudioEncodingBitRate(BIT_RATE)
             it.setAudioSamplingRate(SAMPLE_RATE)
             it.setOutputFile(file.absolutePath)
+            // Hard safety net: MediaRecorder auto-stops at 45 s. The ViewModel
+            // runs its own 45 s timer that commits the take, so the UI never
+            // hangs in Listening if a player holds the button too long.
+            it.setMaxDuration(MAX_DURATION_MS)
         }
     }
 
@@ -159,5 +163,8 @@ class MediaRecorderPttRecorder(context: Context) : VoiceRecorder {
         const val TAG = "PttRecorder"
         const val SAMPLE_RATE = 16_000
         const val BIT_RATE = 32_000
+
+        /** Hard recording ceiling — one spoken turn should never exceed this. */
+        const val MAX_DURATION_MS = 45_000
     }
 }

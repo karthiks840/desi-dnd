@@ -3,6 +3,7 @@ package com.example.test1.ui.play
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -27,7 +28,9 @@ import com.example.test1.game.turn.TurnResult
 import com.example.test1.game.turn.TurnVerdict
 import com.example.test1.model.RuleType
 import com.example.test1.ui.AppGraph
+import com.example.test1.ui.diagnostics.Diagnostics
 import com.example.test1.ui.model.DiceRollRecord
+import com.example.test1.ui.onboarding.OnboardingStore
 import com.example.test1.ui.voice.MediaRecorderPttRecorder
 import com.example.test1.ui.voice.NarrationAudioCache
 import com.example.test1.ui.voice.VoiceRecorder
@@ -36,6 +39,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -192,6 +196,11 @@ data class PlayTableUiState(
      * until it lands on disk) — the Scene Banner's top art tier.
      */
     val responseArtKey: String? = null,
+    /**
+     * First-turn banner: raised the moment turn 1 commits ("the saga has
+     * begun"), dismissed by the player. One-shot per session.
+     */
+    val showFirstTurnBanner: Boolean = false,
 )
 
 /**
@@ -220,7 +229,15 @@ class PlayTableViewModel(
     private val database = AppGraph.database
 
     private val recorder: VoiceRecorder = MediaRecorderPttRecorder(application)
-    private val audioPlayer = WavAudioPlayer()
+
+    /**
+     * Narration player with transient audio focus: narration ducks whatever
+     * the device was playing (music, another app) instead of fighting it.
+     * The AudioManager is optional — unit tests construct the player without it.
+     */
+    private val audioPlayer = WavAudioPlayer(
+        application.getSystemService(AudioManager::class.java),
+    )
 
     /** Narration WAV cache (cacheDir only — the DB never holds audio). */
     private val narrationCache = NarrationAudioCache(application)
@@ -260,7 +277,47 @@ class PlayTableViewModel(
 
     private val _phase = MutableStateFlow<TurnPhase>(TurnPhase.Idle)
 
+    /**
+     * First-turn banner, one-shot per session: raised when turn 1 commits,
+     * lowered by [dismissFirstTurnBanner] (and never re-raised — the saga
+     * has begun, once is enough).
+     */
+    private val _showFirstTurnBanner = MutableStateFlow(false)
+
+    /** Hard cap on one held utterance; the timer auto-commits past it. */
+    private var autoCommitJob: Job? = null
+
     private var recordingJob: Job? = null
+
+    init {
+        // Campaign-start audio intro — once per session: names Sarvam
+        // (voice) and Gemini (art), hooks the campaign, then the table is
+        // handed back for the first challenge. Silent when the flag is
+        // already set or the session is unreadable.
+        viewModelScope.launch { maybePlayCampaignIntro() }
+    }
+
+    /**
+     * Speaks the campaign intro when [OnboardingStore] has not seen this
+     * session before. The flag is set BEFORE speaking so a failed TTS
+     * (missing key, outage) can never loop the intro on every open — the
+     * table simply starts quiet, and turns fail diegetically as usual.
+     */
+    private suspend fun maybePlayCampaignIntro() {
+        val app = getApplication<Application>()
+        if (OnboardingStore.hasCampaignIntro(app, sessionId)) return
+        OnboardingStore.markCampaignIntro(app, sessionId)
+        val session = database.sessionDao().getById(sessionId) ?: return
+        val story = database.storyDao().getById(session.storyId)
+        // backstory first, setting as fallback; campaignIntroText skips the
+        // hook entirely when both end up blank.
+        val storyContext = story?.let { s -> s.backstory.ifBlank { s.setting } }
+        val text = PlayTableLogic.campaignIntroText(
+            sessionName = session.sessionName,
+            storyContext = storyContext,
+        )
+        replayNarration(text)
+    }
 
     val typedDraft: StateFlow<String> = _typedDraft.asStateFlow()
 
@@ -390,6 +447,9 @@ class PlayTableViewModel(
                 // table can still read what it rolled.
                 state.copy(lastRoll = roll)
             }
+            .combine(_showFirstTurnBanner) { state, show ->
+                state.copy(showFirstTurnBanner = show)
+            }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5_000),
@@ -408,8 +468,20 @@ class PlayTableViewModel(
         // Re-speaking while a roll is pending discards it — the pending check
         // dies with the new utterance (nothing durable is held for it).
         if (phase is TurnPhase.AwaitingRoll) AppGraph.turnOrchestrator.discardRoll(phase.challengeId)
+        // Barge-in: the player's voice supersedes any narration still
+        // playing (including the campaign intro) — cut it the instant the
+        // card is held, never let the table talk over the table.
+        audioPlayer.stop()
         _activePlayerId.value = playerId
         _phase.value = TurnPhase.Listening
+        // Hard cap safety net: MediaRecorder already stops at 45s, but if
+        // the player keeps holding past it, auto-commit what was captured
+        // instead of trapping the table in Listening forever.
+        autoCommitJob?.cancel()
+        autoCommitJob = viewModelScope.launch {
+            delay(PTT_MAX_UTTERANCE_MS)
+            if (_phase.value is TurnPhase.Listening) stopListening()
+        }
         recordingJob = viewModelScope.launch {
             val started = recorder.start()
             // Still the listening session? A drag-away cancel that landed
@@ -427,6 +499,8 @@ class PlayTableViewModel(
     fun stopListening() {
         val job = recordingJob
         recordingJob = null
+        autoCommitJob?.cancel()
+        autoCommitJob = null
         viewModelScope.launch {
             job?.join()
             val audio = recorder.stopAndReturnAudio()
@@ -442,6 +516,8 @@ class PlayTableViewModel(
 
     fun cancelListening() {
         recordingJob = null
+        autoCommitJob?.cancel()
+        autoCommitJob = null
         recorder.cancel()
         if (_phase.value is TurnPhase.Listening) _phase.value = TurnPhase.Idle
     }
@@ -451,6 +527,8 @@ class PlayTableViewModel(
         // drop any in-flight start, then stop/cancel whatever was adopted.
         recordingJob?.cancel()
         recordingJob = null
+        autoCommitJob?.cancel()
+        autoCommitJob = null
         recorder.cancel()
         // And never leave narration audio playing into a dead screen.
         audioPlayer.stop()
@@ -483,6 +561,11 @@ class PlayTableViewModel(
         _typedDraft.value = text
     }
 
+    /** The player waved the first-turn banner away — once is enough. */
+    fun dismissFirstTurnBanner() {
+        _showFirstTurnBanner.value = false
+    }
+
     // -------------------------------------------------------------
     // Narration replay ("echoes of the road")
     // -------------------------------------------------------------
@@ -510,7 +593,10 @@ class PlayTableViewModel(
         val languageCode = database.sessionDao().getById(sessionId)?.languageCode ?: return null
         return try {
             AppGraph.sarvamApi.synthesize(text, languageCode, SarvamConfig.NARRATOR_SPEAKER)
-        } catch (_: SarvamException) {
+        } catch (e: SarvamException) {
+            // Silent on the UI — the line simply stays text — but journaled
+            // for the debug diagnostics drawer.
+            Diagnostics.record("Sarvam TTS", e.message)
             null
         }
     }
@@ -590,6 +676,11 @@ class PlayTableViewModel(
 
     /** Shared failure mapping for both turn entry points. */
     private fun failFrom(result: TurnResult.Failed) {
+        // Silent on the UI, but the debug diagnostics drawer keeps the
+        // journal: every swallowed Sarvam failure stays diagnosable.
+        (result.cause as? SarvamException)?.let {
+            Diagnostics.record("Sarvam", it.message)
+        }
         _phase.value = TurnPhase.Failed(
             message = result.message,
             fatal = result.cause is SarvamException.MissingApiKeyException ||
@@ -689,6 +780,10 @@ class PlayTableViewModel(
             turnNumber = result.turnNumber,
         )
 
+        // The first turn itself carries the banner — the saga has begun,
+        // and the table says so out loud (on screen) the moment it lands.
+        if (result.turnNumber == 1) _showFirstTurnBanner.value = true
+
         // Pass-and-play: the next living speaker takes the table.
         val heroes = database.sessionPlayerCharacterDao().getForSession(sessionId)
         _activePlayerId.value = PlayTableLogic.nextSpeaker(
@@ -723,6 +818,7 @@ class PlayTableViewModel(
                 // leave a diagnostic line so a blocked key or an outage is
                 // visible in logcat instead of silent.
                 Log.w(TAG, "Response art for turn $turnNumber failed: ${e.message}")
+                Diagnostics.record("Gemini art", e.message)
             }
         }
     }
@@ -825,5 +921,12 @@ class PlayTableViewModel(
          * scene for the painting, short enough to keep the call cheap.
          */
         private const val RESPONSE_ART_PROMPT_CHARS = 600
+
+        /**
+         * Hard cap for one held utterance. MediaRecorder stops at the same
+         * duration; this ViewModel-side timer auto-commits if the player
+         * keeps holding past it.
+         */
+        private const val PTT_MAX_UTTERANCE_MS = 45_000L
     }
 }
