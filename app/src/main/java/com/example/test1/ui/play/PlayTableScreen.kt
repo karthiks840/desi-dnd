@@ -1637,7 +1637,7 @@ private fun AvatarBadge(
     // awaitFirstDown(requireUnconsumed) simply skips it — a tap never arms
     // the mic, and a hold on the card (outside the photo) still does.
     val latestOnCamera by rememberUpdatedState(onCamera)
-    val tapLabel = "${card.displayName}'s avatar — tap to take a selfie"
+    val tapLabel = "${card.displayName}'s photo — tap to take a selfie or change it"
 
     Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
         // The hold-progress ring: gold sweeps around the avatar across the
@@ -1668,6 +1668,10 @@ private fun AvatarBadge(
                 .pointerInput(card.playerId) {
                     detectTapGestures(onTap = { latestOnCamera() })
                 },
+            // Centered like the ring above — otherwise the 42 dp avatar
+            // sits at this 54 dp box's TopStart corner and the hold ring
+            // sweeps around empty space instead of around the face.
+            contentAlignment = Alignment.Center,
         ) {
             CircularAvatar(
                 bitmap = card.avatar,
@@ -1679,6 +1683,26 @@ private fun AvatarBadge(
                 // The tap Box above carries the description + action; the
                 // image itself stays decorative so TalkBack reads it once.
                 contentDescription = null,
+            )
+        }
+        // The pencil badge: the quiet hint that the portrait is editable —
+        // tap it (or the photo) to take a selfie. Drawn last so it sits on
+        // the avatar's bottom-right corner, over the hold ring's sweep; it
+        // carries no pointer input, so taps fall through to the photo's
+        // tap detector beneath.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_edit),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(11.dp),
             )
         }
     }
