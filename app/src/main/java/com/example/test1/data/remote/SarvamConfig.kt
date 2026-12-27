@@ -58,7 +58,7 @@ object SarvamConfig {
      * The narrator's speaking speed. Bulbul `pace` runs 0.5–2.0 (default 1.0);
      * below 1.0 is slower — a slightly slowed read lands as more epic.
      */
-    const val NARRATION_PACE: Double = 0.85
+    const val NARRATION_PACE: Double = 1.0
 
     /**
      * The narrator's expressiveness. Bulbul `temperature` runs 0.01–1.0
