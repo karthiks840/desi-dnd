@@ -9,6 +9,7 @@ import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
+import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +39,17 @@ class WavAudioPlayer(
         val clipId: Long,
         val totalMs: Int,
         val positionMs: Int = 0,
-    )
+        /**
+         * Mouth energy for lip-sync: one RMS float per [MOUTH_SLOT_MS]
+         * millisecond slot (see [buildMouthEnvelope]). Empty when no
+         * envelope could be built — the face simply stays shut then.
+         */
+        val mouthEnvelope: FloatArray = FloatArray(0),
+    ) {
+        /** Mouth energy (0..1) at [positionMs]; 0 when no envelope is known. */
+        fun mouthAt(positionMs: Int): Float =
+            mouthEnvelope.getOrNull(positionMs / MOUTH_SLOT_MS) ?: 0f
+    }
 
     private val _clip = MutableStateFlow<NarrationClip?>(null)
 
@@ -68,7 +79,11 @@ class WavAudioPlayer(
             .toInt()
             .coerceAtLeast(1)
         val mine = ++generation
-        _clip.value = NarrationClip(clipId, totalMs)
+        // Pre-compute the mouth envelope on the caller's thread (right
+        // next to the parse above) so the playback thread never stalls
+        // on it and the very first poll already carries envelope data.
+        val envelope = buildMouthEnvelope(pcm.data, pcm.sampleRate)
+        _clip.value = NarrationClip(clipId, totalMs, mouthEnvelope = envelope)
         thread(name = "tts-play", isDaemon = true) {
             val audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -102,6 +117,7 @@ class WavAudioPlayer(
                         clipId = clipId,
                         totalMs = totalMs,
                         positionMs = playedMs.coerceIn(0, totalMs),
+                        mouthEnvelope = envelope,
                     )
                     Thread.sleep(PROGRESS_POLL_MS)
                 }
@@ -203,10 +219,71 @@ class WavAudioPlayer(
         return Pcm(wav.copyOfRange(dataStart, end), sampleRate)
     }
 
+    /**
+     * Mouth energy for lip-sync: one RMS float per [MOUTH_SLOT_MS]
+     * millisecond slot, each measured over a sliding [MOUTH_WINDOW_MS]
+     * window of 16-bit mono samples and normalized against full scale
+     * (0..1 — speech sits around 0.05–0.3; the face applies its own
+     * gain and floor). Sliding-window arithmetic keeps it O(samples):
+     * a few milliseconds even for a minute-long clip.
+     */
+    internal fun buildMouthEnvelope(data: ByteArray, sampleRate: Int): FloatArray {
+        val sampleCount = data.size / 2
+        if (sampleCount == 0 || sampleRate <= 0) return FloatArray(0)
+        val windowSamples = maxOf(1, sampleRate * MOUTH_WINDOW_MS / 1000)
+        val stepSamples = maxOf(1, sampleRate * MOUTH_SLOT_MS / 1000)
+        val summed = minOf(windowSamples, sampleCount)
+        val slotCount = maxOf(1, (sampleCount - windowSamples) / stepSamples + 1)
+        val envelope = FloatArray(slotCount)
+        // Double accumulator: the window adds and removes millions of
+        // terms over a long clip; float drift would be visible as noise.
+        var sumSquares = 0.0
+        var i = 0
+        while (i < summed) {
+            val s = sampleAt(data, i)
+            sumSquares += (s * s).toDouble()
+            i++
+        }
+        for (slot in 0 until slotCount) {
+            envelope[slot] = (sqrt(sumSquares / summed) / 32768.0).toFloat()
+            if (slot + 1 < slotCount) {
+                // Slide the window forward one full step: drop its
+                // oldest step's samples, fold in the newest step's.
+                // (Dropping a single sample per slot would drift —
+                // the window must move a whole step each time.)
+                val from = slot * stepSamples
+                val to = from + stepSamples
+                var j = from
+                while (j < to) {
+                    val out = sampleAt(data, j)
+                    sumSquares -= (out * out).toDouble()
+                    val inn = sampleAt(data, j + windowSamples)
+                    sumSquares += (inn * inn).toDouble()
+                    j++
+                }
+            }
+        }
+        return envelope
+    }
+
+    /** 16-bit little-endian sample [index] as a signed Int. */
+    private fun sampleAt(data: ByteArray, index: Int): Int {
+        val off = index * 2
+        val lo = data[off].toInt() and 0xFF
+        val hi = data[off + 1].toInt()
+        return (hi shl 8 or lo).toShort().toInt()
+    }
+
     private companion object {
         const val TAG = "WavAudioPlayer"
 
         /** How often the playhead position is republished while a clip plays. */
         const val PROGRESS_POLL_MS = 40L
+
+        /** Width of one RMS analysis window, in milliseconds. */
+        const val MOUTH_WINDOW_MS = 50
+
+        /** Distance between envelope slots, in milliseconds. */
+        const val MOUTH_SLOT_MS = 10
     }
 }

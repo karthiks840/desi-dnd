@@ -5,7 +5,6 @@ import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -19,7 +18,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -229,12 +227,6 @@ fun PlayTableScreen(
     // Debug-only drawer over the failure journal (top-bar action toggles it).
     var showDiagnostics by remember { mutableStateOf(false) }
 
-    // DM portrait: gallery pick (photo picker needs no permissions); the
-    // decoded Bitmap lands in the ViewModel's UI-only photo (never the DB).
-    val dmPhotoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> viewModel.setDmPhoto(uri) }
-
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -280,12 +272,6 @@ fun PlayTableScreen(
             // ------------------------------------------------- TOP zone
             NarrationZone(
                 state = state,
-                onPickDmPhoto = {
-                    dmPhotoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                onClearDmPhoto = { viewModel.setDmPhoto(null) },
                 onReplayNarration = viewModel::replayNarration,
                 onDiceSettled = viewModel::onDiceSettled,
                 modifier = Modifier.fillMaxWidth(),
@@ -412,8 +398,6 @@ fun PlayTableScreen(
 @Composable
 private fun NarrationZone(
     state: PlayTableUiState,
-    onPickDmPhoto: () -> Unit,
-    onClearDmPhoto: () -> Unit,
     onReplayNarration: (String, Int?) -> Unit,
     onDiceSettled: (List<Int>) -> Unit,
     modifier: Modifier = Modifier,
@@ -441,26 +425,19 @@ private fun NarrationZone(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // The Sutradhar speaks from here: tap the portrait to load
-                // a DM photo, long-press to let it go.
+                // The Sutradhar speaks from here: his face lives with the
+                // table — the mouth moves with the real narration audio,
+                // the expression follows the turn.
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(
-                        modifier = Modifier.combinedClickable(
-                            onClick = onPickDmPhoto,
-                            onLongClick = onClearDmPhoto,
-                        ),
-                    ) {
-                        CircularAvatar(
-                            bitmap = state.dmPhoto,
-                            artName = "sutradhar",
-                            initials = "S",
-                            size = 60.dp,
-                            contentDescription = "The Sutradhar — tap to choose a portrait, long-press to remove it",
-                        )
-                    }
+                    DmFace(
+                        phase = state.phase,
+                        speaking = state.narrationPlayback != null,
+                        mouthAmplitude = state.narrationPlayback?.mouthAmplitude ?: 0f,
+                        size = 60.dp,
+                    )
                     Text(
                         "Sutradhar",
                         style = MaterialTheme.typography.labelSmall,

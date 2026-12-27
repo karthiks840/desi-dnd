@@ -2,9 +2,7 @@ package com.example.test1.ui.play
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.AudioManager
-import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -125,6 +123,8 @@ data class NarrationPlaybackUi(
     val turnNumber: Int?,
     val positionMs: Int,
     val totalMs: Int,
+    /** Mouth energy (0..1) at the live playhead — drives the DM's lip-sync. */
+    val mouthAmplitude: Float = 0f,
 )
 
 /** Where the table is in the turn lifecycle. */
@@ -174,8 +174,6 @@ data class PlayTableUiState(
     val mapNodes: List<MapNodeUi> = emptyList(),
     /** Story edges — drawn as curved trails on the Map tab. */
     val pathways: List<Pathway> = emptyList(),
-    /** UI-only DM portrait (gallery pick). Never persisted. */
-    val dmPhoto: Bitmap? = null,
     /** Word-by-word playback of the current narration (null when silent). */
     val narrationPlayback: NarrationPlaybackUi? = null,
     /** The archive: every past narration line, newest first, eggs included. */
@@ -265,9 +263,6 @@ class PlayTableViewModel(
 
     /** UI-only avatar photos (playerId → captured Bitmap). Never persisted. */
     private val _avatars = MutableStateFlow<Map<Long, Bitmap>>(emptyMap())
-
-    /** UI-only DM portrait; null shows the animated placeholder face. */
-    private val _dmPhoto = MutableStateFlow<Bitmap?>(null)
 
     /**
      * The round's retained dice roll — the genuine faces exactly as they
@@ -422,9 +417,6 @@ class PlayTableViewModel(
                 // the layout never collapses under a held finger.
                 state.copy(lastSpoken = spoken)
             }
-            .combine(_dmPhoto) { state, photo ->
-                state.copy(dmPhoto = photo)
-            }
             .combine(
                 // Narration playback: tie the active text to the player's
                 // live clip. (Top-level 2-flow combine; the clipId tie keeps
@@ -439,6 +431,9 @@ class PlayTableViewModel(
                             turnNumber = active.turnNumber,
                             positionMs = clip.positionMs,
                             totalMs = clip.totalMs,
+                            // Real voice energy at the playhead — the
+                            // Sutradhar's mouth opens and closes with it.
+                            mouthAmplitude = clip.mouthAt(clip.positionMs),
                         )
                     }
                 },
@@ -653,30 +648,6 @@ class PlayTableViewModel(
     fun setAvatar(playerId: Long, bitmap: Bitmap) {
         _avatars.value = _avatars.value + (playerId to bitmap)
     }
-
-    /** [uri] null clears the portrait back to the animated placeholder face. */
-    fun setDmPhoto(uri: Uri?) {
-        if (uri == null) {
-            _dmPhoto.value = null
-            return
-        }
-        viewModelScope.launch {
-            _dmPhoto.value = withContext(Dispatchers.IO) { decodePortrait(uri) }
-        }
-    }
-
-    /** Sampled decode so a huge gallery photo can't OOM the table. */
-    private fun decodePortrait(uri: Uri): Bitmap? = runCatching {
-        val resolver = getApplication<Application>().contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > DM_PORTRAIT_MAX_SIDE) {
-            sample *= 2
-        }
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-    }.getOrNull()
 
     // -------------------------------------------------------------
     // Turn execution
@@ -940,9 +911,6 @@ class PlayTableViewModel(
         private const val TAG = "PlayTableViewModel"
 
         const val ARG_SESSION_ID = "sessionId"
-
-        /** Longest side kept when decoding the DM portrait (display is ~72dp). */
-        private const val DM_PORTRAIT_MAX_SIDE = 512
 
         /**
          * Narration excerpt length fed to the response-art prompt — enough

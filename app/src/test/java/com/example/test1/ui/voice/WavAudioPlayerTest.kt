@@ -2,17 +2,21 @@ package com.example.test1.ui.voice
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.sqrt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * WAV parsing for [WavAudioPlayer]: the reader must pull the sample rate
- * from the `fmt ` chunk (tag +12) and never the byte-rate field that
- * follows it — reading byte-rate built the AudioTrack at 2x the real
- * rate, playing every narration clip fast and an octave up.
+ * WAV parsing and the mouth envelope for [WavAudioPlayer]: the reader
+ * must pull the sample rate from the `fmt ` chunk (tag +12) and never
+ * the byte-rate field that follows it — reading byte-rate built the
+ * AudioTrack at 2x the real rate, playing every narration clip fast and
+ * an octave up. The envelope rides the clip so the Sutradhar's face can
+ * lip-sync to the real audio.
  */
 class WavAudioPlayerTest {
 
@@ -58,5 +62,82 @@ class WavAudioPlayerTest {
     @Test
     fun `rejects truncated payload`() {
         assertNull(player.parsePcm(ByteArray(10)))
+    }
+
+    // ------------------------------------------------- mouth envelope
+
+    /** 16-bit little-endian PCM bytes for the given signed samples. */
+    private fun pcm16(vararg samples: Int): ByteArray {
+        val buf = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        samples.forEach { buf.putShort(it.toShort()) }
+        return buf.array()
+    }
+
+    @Test
+    fun `silence yields a zero envelope`() {
+        val data = pcm16(*IntArray(200) { 0 })
+        val envelope = player.buildMouthEnvelope(data, sampleRate = 1000)
+        assertEquals((200 - 50) / 10 + 1, envelope.size)
+        envelope.forEach { assertEquals(0f, it, 1e-6f) }
+    }
+
+    @Test
+    fun `full-scale constant saturates the envelope`() {
+        val data = pcm16(*IntArray(2000) { -32768 })
+        val envelope = player.buildMouthEnvelope(data, sampleRate = 1000)
+        envelope.forEach { assertEquals(1f, it, 1e-4f) }
+    }
+
+    @Test
+    fun `half-scale constant reads half`() {
+        val data = pcm16(*IntArray(200) { 16384 })
+        val envelope = player.buildMouthEnvelope(data, sampleRate = 1000)
+        envelope.forEach { assertEquals(0.5f, it, 1e-4f) }
+    }
+
+    @Test
+    fun `slot count follows window and stride`() {
+        // 100 samples at 1 kHz: 50-sample window, 10-sample stride -> 6 slots.
+        val envelope = player.buildMouthEnvelope(pcm16(*IntArray(100) { 0 }), sampleRate = 1000)
+        assertEquals(6, envelope.size)
+    }
+
+    @Test
+    fun `payload shorter than the window yields one slot`() {
+        val envelope = player.buildMouthEnvelope(pcm16(1, 2, 3), sampleRate = 1000)
+        assertEquals(1, envelope.size)
+    }
+
+    @Test
+    fun `empty payload or zero rate yields no envelope`() {
+        assertEquals(0, player.buildMouthEnvelope(ByteArray(0), 1000).size)
+        assertEquals(0, player.buildMouthEnvelope(pcm16(1, 2), 0).size)
+    }
+
+    @Test
+    fun `envelope rises as speech enters the window`() {
+        // 60 silent samples then 40 full-scale ones.
+        val samples = IntArray(100) { if (it < 60) 0 else -32768 }
+        val envelope = player.buildMouthEnvelope(pcm16(*samples), sampleRate = 1000)
+        assertEquals(0f, envelope[0], 1e-6f)
+        assertEquals(0f, envelope[1], 1e-6f)
+        // Slots 2..5 catch 10, 20, 30, 40 of the 50 loud samples:
+        // RMS = sqrt(k/50) — strictly rising, topping out at sqrt(0.8).
+        assertTrue(envelope[2] < envelope[3])
+        assertTrue(envelope[3] < envelope[4])
+        assertTrue(envelope[4] < envelope[5])
+        assertEquals(sqrt(0.8).toFloat(), envelope[5], 1e-3f)
+    }
+
+    @Test
+    fun `mouthAt returns the slot value and zero out of range`() {
+        val samples = IntArray(100) { if (it < 60) 0 else -32768 }
+        val envelope = player.buildMouthEnvelope(pcm16(*samples), sampleRate = 1000)
+        val clip = WavAudioPlayer.NarrationClip(clipId = 1, totalMs = 100, mouthEnvelope = envelope)
+        assertEquals(envelope[2], clip.mouthAt(25), 1e-6f) // 25ms -> slot 2
+        assertEquals(envelope[5], clip.mouthAt(55), 1e-6f) // 55ms -> slot 5
+        assertEquals(0f, clip.mouthAt(60), 1e-6f)          // past the last slot
+        val silent = WavAudioPlayer.NarrationClip(clipId = 2, totalMs = 0)
+        assertEquals(0f, silent.mouthAt(0), 1e-6f)
     }
 }
