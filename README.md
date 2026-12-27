@@ -235,14 +235,21 @@ app/src/main/java/com/example/test1/
 
 **Requirements:** JDK 17+, Android SDK (compileSdk 37, minSdk 34), Gradle 9.6 via wrapper.
 
-1. **API key** — put your Sarvam key in `local.properties` (never hardcode it):
+1. **API keys** — copy the template and fill in your keys. `local.properties` is gitignored, so
+   it is never committed; keys are injected as `BuildConfig` fields at build time:
 
-   ```properties
-   SARVAM_API_KEY=your_key_here
+   ```bash
+   cp local.properties.example local.properties
    ```
 
-   The key is injected as a `BuildConfig` field. If it's missing, the app still builds and runs —
-   generation and voice turns fail gracefully with a typed error instead of crashing.
+   ```properties
+   SARVAM_API_KEY=your_sarvam_key_here     # required — voice turns + story generation
+   GEMINI_API_KEY=your_gemini_key_here     # optional — scene-art generation
+   ```
+
+   If a key is missing, the app still builds and runs — the affected features fail gracefully
+   with a typed error instead of crashing. Never hardcode keys, and never commit
+   `local.properties` (if one is ever pushed by mistake, rotate the key at the provider).
 
 2. **Permissions** — the manifest declares `INTERNET` and `RECORD_AUDIO`; the mic prompt is
    requested at runtime the first time a player holds PTT.
@@ -264,7 +271,7 @@ app/src/main/java/com/example/test1/
 ./gradlew :app:testDebugUnitTest
 ```
 
-- 140 unit tests, JUnit only (no Robolectric needed for the logic layers).
+- 191 unit tests, JUnit only (no Robolectric needed for the logic layers).
 - Pure helpers are unit-tested directly: `PlayTableLogic`, `SessionSetupViewModel.validate`,
   `GenerationProgressViewModel.headlineFor`, `LibraryViewModel.statusLineFor`.
 - Remote calls are covered with Ktor `MockEngine`; repository tests use fakes.

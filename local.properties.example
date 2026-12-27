@@ -1,0 +1,19 @@
+# Dharma & Dice — local configuration template.
+#
+# Copy this file to `local.properties` (same folder) and fill in your keys:
+#
+#     cp local.properties.example local.properties
+#
+# `local.properties` is listed in .gitignore — it is never committed or pushed.
+# Android Studio writes `sdk.dir` there automatically; keep that line as-is.
+
+sdk.dir=/path/to/your/Android/Sdk
+
+# REQUIRED — Sarvam AI key (STT, intent routing, world generation, narration, TTS).
+# Without it the app still builds and runs, but voice turns and story
+# generation fail gracefully with a typed error.
+SARVAM_API_KEY=your_sarvam_key_here
+
+# OPTIONAL — Google Gemini key (scene-art generation only).
+# Without it, image jobs are skipped silently; everything else works.
+GEMINI_API_KEY=your_gemini_key_here
