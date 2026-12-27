@@ -8,9 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,7 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -254,12 +251,14 @@ fun DmFace(
     Canvas(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .border(1.5.dp, Gold, CircleShape)
             .semantics { this.contentDescription = faceDescription },
     ) {
         val d = this.size.minDimension
-        scale(d / 100f, d / 100f) { // design space: 100 × 100 units
+        // Pivot at the origin: the design space is top-left based (0..100),
+        // so scaling around the canvas centre would shove the whole face
+        // up-left and let the edge clip it. The origin pivot fits it edge
+        // to edge, full face inside the frame.
+        scale(d / 100f, d / 100f, pivot = Offset.Zero) { // design space: 100 × 100 units
 
             // Backdrop: cool slate with a faint warm breath behind the head.
             drawCircle(
@@ -273,8 +272,14 @@ fun DmFace(
             )
 
             // Shoulders in a deep-olive robe — the sage sits at the table too.
+            // The robe runs past the frame, so it fades out toward the bottom
+            // edge instead of ending in a hard cut.
             drawOval(
-                color = GoldContainer,
+                brush = Brush.verticalGradient(
+                    colors = listOf(GoldContainer, GoldContainer.copy(alpha = 0f)),
+                    startY = 86f,
+                    endY = 100f,
+                ),
                 topLeft = Offset(14f, 82f),
                 size = Size(72f, 48f),
             )
