@@ -2,6 +2,8 @@ package com.jt.dnd.ui.setup
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -194,7 +196,7 @@ private fun LanguagePicker(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SeatEditor(
     seat: SeatUi,
@@ -243,8 +245,13 @@ private fun SeatEditor(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SessionSetupViewModel.LANGUAGE_OPTIONS.take(6).forEach { (code, label) ->
+            // All ten table languages as quick-pick chips, flowing across as
+            // many rows as the card width needs — every option stays visible.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SessionSetupViewModel.LANGUAGE_OPTIONS.forEach { (code, label) ->
                     OutlinedButton(
                         onClick = { onLanguageChange(code) },
                     ) {

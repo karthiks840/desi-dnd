@@ -9,6 +9,9 @@ Hand the phone around the table: each player presses their card, speaks an actio
 - **Sarvam AI stack only** — STT, intent routing, world generation, narration, and TTS all go
   through Sarvam endpoints (see [AI Pipeline](#ai-pipeline)).
 - **Pass-and-play, 2–4 players**, one phone per table.
+- **Ten table languages** — every seat picks its own (English, Hindi, Kannada, Tamil, Telugu,
+  Bengali, Marathi, Malayalam, Gujarati, Punjabi); STT, narration, and TTS all follow the
+  seat's language (see [Languages](#languages)).
 
 ---
 
@@ -47,10 +50,28 @@ Step by step:
 2. **Generation Progress** — the app polls the generation queue in the background. When the
    story flips to `READY`, the screen navigates to Setup (and drops itself off the back stack).
 3. **Session Setup** — name 2–4 players, assign a `CharacterClass` blueprint (Warrior, Healer,
-   Spy, Scholar…) to each, and pick a **language** per seat (`en-IN`, `kn-IN`, `hi-IN`, `ta-IN`…).
-   Validated before the session is created; heroes start at full blueprint HP and zero karma.
+   Spy, Scholar…) to each, and pick a **language** per seat from ten options (see
+   [Languages](#languages)). Validated before the session is created; heroes start at full
+   blueprint HP and zero karma.
 4. **Play Table** — the three-zone game screen (details below). Pass the phone; the active
    player's card is highlighted.
+
+### Languages
+
+Each seat picks its own table language, and the whole turn pipeline follows that choice:
+the STT transcription hint (`saaras:v4`), the narration language (`sarvam-105b-conversations`),
+and the TTS language code (`bulbul:v4-flash`). Ten options:
+
+| Language         | Code    | Language   | Code    |
+|------------------|---------|------------|---------|
+| English (India)  | `en-IN` | Telugu     | `te-IN` |
+| Kannada          | `kn-IN` | Bengali    | `bn-IN` |
+| Hindi            | `hi-IN` | Marathi    | `mr-IN` |
+| Tamil            | `ta-IN` | Malayalam  | `ml-IN` |
+| Gujarati         | `gu-IN` | Punjabi    | `pa-IN` |
+
+Every seat card shows all ten languages as quick-pick chips (wrapping across rows), and a
+dropdown offers the same list.
 
 ### The Play Table (three zones)
 
@@ -271,7 +292,7 @@ app/src/main/java/com/jt/dnd/
 ./gradlew :app:testDebugUnitTest
 ```
 
-- 191 unit tests, JUnit only (no Robolectric needed for the logic layers).
+- 195 unit tests, JUnit only (no Robolectric needed for the logic layers).
 - Pure helpers are unit-tested directly: `PlayTableLogic`, `SessionSetupViewModel.validate`,
   `GenerationProgressViewModel.headlineFor`, `LibraryViewModel.statusLineFor`.
 - Remote calls are covered with Ktor `MockEngine`; repository tests use fakes.
