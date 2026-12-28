@@ -101,19 +101,29 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                 }
             }
 
-            if (!isLastPage) {
-                TextButton(
-                    onClick = onFinished,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                ) { Text("Skip") }
+            // Fixed-height slot for Skip: the last slide drops it, and
+            // without the reserved height the dots/Next/Begin row would
+            // sink to the bottom edge and lose alignment with the earlier
+            // slides. Same slot on every page — the button never jumps.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(SKIP_SLOT_HEIGHT),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!isLastPage) {
+                    TextButton(onClick = onFinished) { Text("Skip") }
+                }
             }
         }
     }
 }
 
 private enum class Slide { WELCOME, TURN_FLOW, CHARACTERS, BEHIND_THE_CURTAIN }
+
+/** Skip slot height (48dp button + breathing room) held on every slide so
+ *  the primary button keeps one fixed position throughout the pager. */
+private val SKIP_SLOT_HEIGHT = 60.dp
 
 @Composable
 private fun WelcomeSlide() {
@@ -151,33 +161,41 @@ private fun TurnFlowSlide() {
 
 @Composable
 private fun CharactersSlide() {
+    // Mirrors SlideScaffold's layout contract — centered title, 14dp gap,
+    // vertically centered when it fits, scrollable when it doesn't — so
+    // the role tiles sit in the same visual rhythm as the other slides.
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .verticalScroll(rememberScrollState())
+            .semantics {
+                this.contentDescription = "Characters slide: choose a role — Warrior, Healer, Spy, or Scholar — each with one signature ability."
+            },
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             "Choose your role",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 4.dp),
             textAlign = TextAlign.Center,
         )
+        Spacer(Modifier.height(14.dp))
         CharacterTile(
             name = "Warrior",
             detail = "Front-line protector. Unbreakable: brace against the next blow and halve its damage.",
         )
+        Spacer(Modifier.height(10.dp))
         CharacterTile(
             name = "Healer",
             detail = "Keeps the party standing. Mending Light: restore 1d8 HP to one ally in your scene.",
         )
+        Spacer(Modifier.height(10.dp))
         CharacterTile(
             name = "Spy",
             detail = "Slips past hazards, talks past trouble. Vanish: escape one hazard unharmed, unnoticed.",
         )
+        Spacer(Modifier.height(10.dp))
         CharacterTile(
             name = "Scholar",
             detail = "Reads the world like a text. Second Sight: ask the Dungeon Master for one honest hint.",
