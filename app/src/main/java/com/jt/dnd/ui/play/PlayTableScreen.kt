@@ -256,17 +256,12 @@ fun PlayTableScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp)
+                // Global scroll: one big scrollable page, so a long
+                // narration or a tall focus panel can never strand the
+                // player cards or the tabs off-screen again.
+                .verticalScroll(rememberScrollState()),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    // Global scroll: one big scrollable page, so a long
-                    // narration or a tall focus panel can never strand the
-                    // player cards or the tabs off-screen again.
-                    .verticalScroll(rememberScrollState()),
-            ) {
             // Debug-only failure journal: the swallowed Sarvam/Gemini
             // failures the table never shows, plus both image caches'
             // on-disk footprint.
@@ -285,123 +280,142 @@ fun PlayTableScreen(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            // --------------------------------------------- MIDDLE zone
-            // The first turn of a saga deserves a nudge: the hold-to-talk
-            // gate is new here, and the tale is already underway. Raised by
-            // the ViewModel when the first narration is spoken; one tap
-            // lowers it for good (this saga never shows it again).
-            if (state.showFirstTurnBanner) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
+            // Session-start blur gate: while the campaign intro is still on
+            // its way, everything below the DM narration is blurred behind a
+            // dim scrim — the Sutradhar speaks first, and the very first
+            // spoken word lifts the gate (PlayTableViewModel.onFirstNarrationWord).
+            // A plain wrapper, no weight: the page keeps its single-global-scroll
+            // behaviour, and the scrim simply covers the blurred content.
+            Box {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (state.awaitingFirstWord) Modifier.blur(22.dp) else Modifier,
+                        ),
                 ) {
+                    // --------------------------------------------- MIDDLE zone
+                    // The first turn of a saga deserves a nudge: the hold-to-talk
+                    // gate is new here, and the tale is already underway. Raised by
+                    // the ViewModel when the first narration is spoken; one tap
+                    // lowers it for good (this saga never shows it again).
+                    if (state.showFirstTurnBanner) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Your first turn — hold a card for 2 s, then speak your deed.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = viewModel::dismissFirstTurnBanner) {
+                                    Text("Got it", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        "Push to talk — hold a card for 2 s, then speak your deed · tap a portrait for a selfie",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.cards.forEach { card ->
+                            PlayerCard(
+                                modifier = Modifier.weight(1f),
+                                card = card,
+                                isActive = card.playerId == state.activePlayerId,
+                                busy = state.phase is TurnPhase.Listening ||
+                                    state.phase is TurnPhase.Processing,
+                                micGranted = micGranted,
+                                onPress = { viewModel.startListening(card.playerId) },
+                                onRelease = { viewModel.stopListening() },
+                                onCancel = { viewModel.cancelListening() },
+                                onCamera = {
+                                    cameraTargetPlayerId = card.playerId
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                            )
+                        }
+                    }
+
+                    // Typed fallback: same pipeline, STT hop skipped.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp),
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            "Your first turn — hold a card for 2 s, then speak your deed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        OutlinedTextField(
+                            value = typedDraft,
+                            onValueChange = viewModel::onTypedDraftChange,
                             modifier = Modifier.weight(1f),
+                            placeholder = { Text("…or type your deed", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
                         )
-                        TextButton(onClick = viewModel::dismissFirstTurnBanner) {
-                            Text("Got it", style = MaterialTheme.typography.labelLarge)
+                        Button(
+                            onClick = {
+                                val target = state.activePlayerId ?: state.cards.firstOrNull()?.playerId
+                                if (target != null) viewModel.submitTypedAction(target)
+                            },
+                            enabled = typedDraft.isNotBlank() &&
+                                state.phase !is TurnPhase.Processing,
+                        ) {
+                            Text("Send", style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            Text(
-                "Push to talk — hold a card for 2 s, then speak your deed · tap a portrait for a selfie",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.cards.forEach { card ->
-                    PlayerCard(
-                        modifier = Modifier.weight(1f),
-                        card = card,
-                        isActive = card.playerId == state.activePlayerId,
-                        busy = state.phase is TurnPhase.Listening ||
-                            state.phase is TurnPhase.Processing,
-                        micGranted = micGranted,
-                        onPress = { viewModel.startListening(card.playerId) },
-                        onRelease = { viewModel.stopListening() },
-                        onCancel = { viewModel.cancelListening() },
-                        onCamera = {
-                            cameraTargetPlayerId = card.playerId
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
-                    )
-                }
-            }
 
-            // Typed fallback: same pipeline, STT hop skipped.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = typedDraft,
-                    onValueChange = viewModel::onTypedDraftChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("…or type your deed", style = MaterialTheme.typography.bodySmall) },
-                    singleLine = true,
-                )
-                Button(
-                    onClick = {
-                        val target = state.activePlayerId ?: state.cards.firstOrNull()?.playerId
-                        if (target != null) viewModel.submitTypedAction(target)
-                    },
-                    enabled = typedDraft.isNotBlank() &&
-                        state.phase !is TurnPhase.Processing,
-                ) {
-                    Text("Send", style = MaterialTheme.typography.labelLarge)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    // --------------------------------------------- BOTTOM zone
+                    // No weight: the page scrolls as a whole now, so the panel
+                    // simply takes the height its content needs.
+                    FocusPanel(state = state, modifier = Modifier.fillMaxWidth())
                 }
-            }
 
-            Spacer(Modifier.height(24.dp))
-            }
-
-            // Session-start blur gate: while the campaign intro is still on
-            // its way, everything below the DM narration is blurred — the
-            // DM speaks first, and the very first spoken word lifts the
-            // gate (see PlayTableViewModel.onFirstNarrationWord).
-            if (state.awaitingFirstWord) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .blur(22.dp)
-                        .background(Color.Black.copy(alpha = 0.55f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                if (state.awaitingFirstWord) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .pointerInput(Unit) {
+                                // Swallow taps while the gate is up — the
+                                // table below is blurred, not playable yet.
+                                detectTapGestures(onTap = {}, onLongPress = {})
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            "The Sutradhar speaks first…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "The rest of the table unlocks when the tale begins.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "The Sutradhar speaks first…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "The rest of the table unlocks when the tale begins.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
