@@ -1,5 +1,6 @@
 package com.jt.dnd.ui
 
+import android.content.Context
 import com.jt.dnd.data.image.ResponseImageCache
 import com.jt.dnd.data.image.StoryImageCache
 import com.jt.dnd.data.local.AppDatabase
@@ -12,6 +13,7 @@ import com.jt.dnd.game.engine.DefaultDiceRoller
 import com.jt.dnd.game.engine.DiceRuleEngine
 import com.jt.dnd.game.prompts.PromptSource
 import com.jt.dnd.game.turn.TurnOrchestrator
+import com.jt.dnd.ui.dmprofile.DmProfileStore
 
 /**
  * Dependency locator for the D6 UI layer. Populated once from
@@ -30,6 +32,13 @@ object AppGraph {
 
     /** Set from [com.jt.dnd.DharmaDiceApp] alongside [database]. */
     lateinit var promptSource: PromptSource
+
+    /**
+     * Application context for the UI-preference stores (DM style profiles).
+     * Set by [com.jt.dnd.MainActivity] before the first composition; null
+     * until then — the turn pipeline reads a null context as "no notes".
+     */
+    var appContext: Context? = null
 
     /** Scene-art disk cache; UI reads generated paintings through this. */
     lateinit var imageCache: StoryImageCache
@@ -59,6 +68,7 @@ object AppGraph {
             store = RoomTurnStore(database),
             engine = DiceRuleEngine(DefaultDiceRoller()),
             prompts = promptSource,
+            styleNotes = { appContext?.let { DmProfileStore.activeStyleNotes(it) } ?: "" },
         )
     }
 }

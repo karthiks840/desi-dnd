@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
@@ -11,27 +12,38 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.jt.dnd.ui.dmprofile.DmProfileScreen
 import com.jt.dnd.ui.library.GenerationProgressScreen
 import com.jt.dnd.ui.library.LibraryScreen
 import com.jt.dnd.ui.onboarding.OnboardingScreen
 import com.jt.dnd.ui.onboarding.OnboardingStore
 import com.jt.dnd.ui.play.PlayTableScreen
 import com.jt.dnd.ui.setup.SessionSetupScreen
+import com.jt.dnd.ui.splash.SplashScreen
 
 /**
- * D6 navigation graph. Four stops, each owning its ViewModel:
+ * D6 navigation graph. Five stops, each owning its ViewModel:
  *
  *  library            — the story shelf (create / remix / rate / open)
  *  progress/{storyId} — generation watch for one story
  *  setup/{storyId}    — session setup table for one story
  *  play/{sessionId}   — the three-zone Play Table
+ *  dm-profiles        — the DM style-profile picker (the Sutradhar's voice)
  *
- * On first launch the welcome slides gate everything; the flag is kept in
- * SharedPreferences ([OnboardingStore]) so no Room schema is involved.
+ * A brief brand splash gates everything on launch; then the welcome slides
+ * gate a first run. Both flags live in SharedPreferences ([OnboardingStore],
+ * DM profiles in [com.jt.dnd.ui.dmprofile.DmProfileStore]) so no Room
+ * schema is involved.
  */
 @Composable
 fun DharmaDiceNavHost() {
     val context = LocalContext.current
+    var splashVisible by rememberSaveable { mutableStateOf(true) }
+    if (splashVisible) {
+        SplashScreen(onFinished = { splashVisible = false })
+        return
+    }
+
     var showOnboarding by remember {
         mutableStateOf(!OnboardingStore.isOnboardingDone(context))
     }
@@ -57,6 +69,7 @@ fun DharmaDiceNavHost() {
                 onResumeSaga = { sessionId ->
                     navController.navigate(Routes.play(sessionId))
                 },
+                onDmProfiles = { navController.navigate(Routes.DM_PROFILES) },
             )
         }
 
@@ -86,6 +99,7 @@ fun DharmaDiceNavHost() {
                     navController.navigate(Routes.play(sessionId))
                 },
                 onBack = { navController.popBackStack() },
+                onDmProfiles = { navController.navigate(Routes.DM_PROFILES) },
             )
         }
 
@@ -94,6 +108,10 @@ fun DharmaDiceNavHost() {
             arguments = listOf(navArgument("sessionId") { type = NavType.LongType }),
         ) {
             PlayTableScreen()
+        }
+
+        composable(Routes.DM_PROFILES) {
+            DmProfileScreen(onBack = { navController.popBackStack() })
         }
     }
 }
@@ -104,6 +122,7 @@ object Routes {
     const val PROGRESS = "progress/{storyId}"
     const val SETUP = "setup/{storyId}"
     const val PLAY = "play/{sessionId}"
+    const val DM_PROFILES = "dm-profiles"
 
     fun progress(storyId: Long) = "progress/$storyId"
     fun setup(storyId: Long) = "setup/$storyId"

@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
         AppGraph.promptSource = (application as DharmaDiceApp).promptSource
         AppGraph.imageCache = (application as DharmaDiceApp).imageCache
         AppGraph.responseImageCache = (application as DharmaDiceApp).responseImageCache
+        AppGraph.appContext = application
 
         setContent {
             Test1Theme {

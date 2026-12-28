@@ -49,6 +49,7 @@ fun LibraryScreen(
     onOpenProgress: (Long) -> Unit,
     onPlay: (Long) -> Unit,
     onResumeSaga: (Long) -> Unit,
+    onDmProfiles: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LibraryViewModel = viewModel(),
 ) {
@@ -76,7 +77,14 @@ fun LibraryScreen(
 
     Scaffold(
         modifier = modifier,
-        topBar = { TopAppBar(title = { Text("Dharma & Dice") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Dharma & Dice") },
+                actions = {
+                    TextButton(onClick = onDmProfiles) { Text("DM Profiles") }
+                },
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(onClick = { showNewStoryDialog = true }) {
                 Text("New Story")

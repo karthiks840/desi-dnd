@@ -51,6 +51,13 @@ class TurnOrchestrator(
     private val store: TurnStore,
     private val engine: DiceRuleEngine,
     private val prompts: PromptSource,
+    /**
+     * The table's active DM voice: free-form style notes from the DM style
+     * profile store (see `com.jt.dnd.ui.dmprofile`), appended to the
+     * narration system prompt *after* the base template so the guardrails
+     * can never be deleted by a profile. Blank by default — no seasoning.
+     */
+    private val styleNotes: () -> String = { "" },
     private val json: Json = SarvamHttpClientFactory.json,
 ) {
 
@@ -628,8 +635,24 @@ class TurnOrchestrator(
         }
 
     /** Narrator persona; text lives in `assets/prompts/narration-system.md`. */
-    private fun narrationSystemPrompt(languageCode: String): String =
-        prompts.template("narration-system").replace("{language}", languageCode)
+    /**
+     * The narration system prompt: the bundled template with the session
+     * language filled in, plus — appended after it, never before, so the
+     * guardrails can't be deleted — the table's active DM style profile.
+     * A blank or throwing profile changes nothing.
+     */
+    private fun narrationSystemPrompt(languageCode: String): String {
+        val base = prompts.template("narration-system").replace("{language}", languageCode)
+        val notes = runCatching { styleNotes() }.getOrNull().orEmpty().trim()
+        if (notes.isEmpty()) return base
+        return buildString {
+            append(base)
+            append("\n\n")
+            append(DM_STYLE_NOTES_HEADER)
+            append("\n")
+            append(notes)
+        }
+    }
 
     private fun buildTurnBrief(
         scene: StoryNode,
@@ -754,5 +777,16 @@ class TurnOrchestrator(
         const val TAG = "TurnOrchestrator"
         const val NARRATION_CONTEXT_TURNS = 4
         const val MAX_STT_KEY_TERMS = 50
+
+        /**
+         * The seam between the template's guardrails and the table's chosen
+         * voice: appended after the base prompt and explicitly subordinate
+         * to it, so a DM profile can re-tone the Sutradhar but never delete
+         * the rules (session language, diegetic choices, no game math).
+         */
+        const val DM_STYLE_NOTES_HEADER =
+            "DM STYLE NOTES — voice only: every rule above (session language, " +
+                "diegetic choices, no game math) still takes precedence. Narrate " +
+                "in the table's chosen voice on top of them:"
     }
 }

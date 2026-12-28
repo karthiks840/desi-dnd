@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,7 @@ import com.jt.dnd.ui.setup.SessionSetupEvent.SessionCreated
 fun SessionSetupScreen(
     onBegin: (Long) -> Unit,
     onBack: () -> Unit,
+    onDmProfiles: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SessionSetupViewModel = viewModel(),
 ) {
@@ -69,6 +71,9 @@ fun SessionSetupScreen(
                     IconButton(onClick = onBack) {
                         Text("←", style = MaterialTheme.typography.titleLarge)
                     }
+                },
+                actions = {
+                    TextButton(onClick = onDmProfiles) { Text("DM Profiles") }
                 },
             )
         },

@@ -30,6 +30,7 @@ import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -319,7 +320,8 @@ class TurnOrchestratorTest {
         store: TurnStore,
         roller: DiceRoller,
         prompts: PromptSource = PromptSource { "MARKER:$it" },
-    ) = TurnOrchestrator(client(), store, DiceRuleEngine(roller), prompts)
+        styleNotes: () -> String = { "" },
+    ) = TurnOrchestrator(client(), store, DiceRuleEngine(roller), prompts, styleNotes)
 
     private fun input() = TurnInput(SESSION, PLAYER, byteArrayOf(1, 2, 3, 4))
 
@@ -479,6 +481,47 @@ class TurnOrchestratorTest {
         assertTrue(
             "narration system prompt must come from the markdown template with the session language substituted: $chatBody",
             chatBody.contains("TUNED NARRATOR PROMPT for en-IN"),
+        )
+    }
+
+    @Test
+    fun `active dm style notes are appended after the narration template`() = runBlocking {
+        orchestrator(
+            store = seededStore(),
+            roller = FakeDiceRoller(),
+            prompts = PromptSource { "TUNED NARRATOR PROMPT for {language}" },
+            styleNotes = { "Speak with a trickster's grin." },
+        ).runTurn(input())
+
+        val chatBody = requireNotNull(lastChatBody) { "no narration request was made" }
+        assertTrue(
+            "the base template must still lead: $chatBody",
+            chatBody.contains("TUNED NARRATOR PROMPT for en-IN"),
+        )
+        assertTrue(
+            "the active profile's notes must ride along: $chatBody",
+            chatBody.contains("Speak with a trickster's grin."),
+        )
+        assertTrue(
+            "style notes must come after the template so guardrails stay first: $chatBody",
+            chatBody.indexOf("Speak with a trickster's grin.") >
+                chatBody.indexOf("TUNED NARRATOR PROMPT"),
+        )
+    }
+
+    @Test
+    fun `blank style notes leave the narration prompt untouched`() = runBlocking {
+        orchestrator(
+            store = seededStore(),
+            roller = FakeDiceRoller(),
+            prompts = PromptSource { "TUNED NARRATOR PROMPT for {language}" },
+            styleNotes = { "   " },
+        ).runTurn(input())
+
+        val chatBody = requireNotNull(lastChatBody) { "no narration request was made" }
+        assertFalse(
+            "a blank profile must not season the prompt: $chatBody",
+            chatBody.contains("DM STYLE NOTES"),
         )
     }
 
