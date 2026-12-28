@@ -32,6 +32,12 @@ class WavAudioPlayer(
      * ducks any background audio while it speaks instead of mixing with it.
      */
     private val audioManager: AudioManager? = null,
+    /**
+     * Invoked the moment the first spoken word of a clip actually plays —
+     * the DM spinner and the session-start blur gate hang off this: it is
+     * the exact instant the narration becomes audible.
+     */
+    private val onFirstWord: () -> Unit = {},
 ) {
 
     /** One playing clip: which one it is, how long it runs, how far along. */
@@ -105,6 +111,7 @@ class WavAudioPlayer(
             track = audioTrack
             try {
                 audioTrack.play()
+                onFirstWord()
                 audioTrack.write(pcm.data, 0, pcm.data.size)
                 // Poll the real playhead while the audio drains; the UI
                 // turns positionMs into the highlighted word.

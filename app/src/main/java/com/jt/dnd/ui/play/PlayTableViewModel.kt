@@ -208,6 +208,18 @@ data class PlayTableUiState(
      * armed hold would be cancelled.
      */
     val lastSpoken: TurnPhase.Spoken? = null,
+    /**
+     * The DM's voice is being synthesized (turn narration or the session
+     * intro) — drives the small loading spinner beside the enlarged face,
+     * shown until the first word of the narration is heard.
+     */
+    val dmBusy: Boolean = false,
+    /**
+     * Session-start blur gate: while true, everything except the DM zone is
+     * blurred — the campaign intro is still on its way and the DM speaks
+     * first. Lowered the moment the first spoken word lands.
+     */
+    val awaitingFirstWord: Boolean = false,
 )
 
 /**
@@ -244,6 +256,7 @@ class PlayTableViewModel(
      */
     private val audioPlayer = WavAudioPlayer(
         application.getSystemService(AudioManager::class.java),
+        onFirstWord = { onFirstNarrationWord() },
     )
 
     /** Narration WAV cache (cacheDir only — the DB never holds audio). */
@@ -263,6 +276,17 @@ class PlayTableViewModel(
 
     /** UI-only avatar photos (playerId → captured Bitmap). Never persisted. */
     private val _avatars = MutableStateFlow<Map<Long, Bitmap>>(emptyMap())
+
+    /**
+     * The DM's mouth opens on the first spoken word. While the opening
+     * intro is being synthesized the table is blurred (except the DM), so
+     * the very first audible word is also what lifts the gate — one hook
+     * covers both signals.
+     */
+    private fun onFirstNarrationWord() {
+        _awaitingFirstWord.value = false
+        _dmBusy.value = false
+    }
 
     /**
      * The round's retained dice roll — the genuine faces exactly as they
@@ -296,6 +320,23 @@ class PlayTableViewModel(
      */
     private val _showFirstTurnBanner = MutableStateFlow(false)
 
+    /**
+     * While the DM's own voice is being synthesized (turn narration or the
+     * session intro) the table shows a small loading spinner beside the
+     * enlarged face. Raised the moment the first word of the narration is
+     * heard — before any video/image streams in.
+     */
+    private val _dmBusy = MutableStateFlow(false)
+
+    /**
+     * The session-start blur gate: raised while the campaign intro is being
+     * composed/synthesized (so a fresh table opens with the DM speaking
+     * first and everything else blurred), lowered the moment the first
+     * spoken word lands. Resumed sessions with the intro already played
+     * (flag set) never raise it.
+     */
+    private val _awaitingFirstWord = MutableStateFlow(false)
+
     /** Hard cap on one held utterance; the timer auto-commits past it. */
     private var autoCommitJob: Job? = null
 
@@ -314,12 +355,22 @@ class PlayTableViewModel(
      * session before. The flag is set BEFORE speaking so a failed TTS
      * (missing key, outage) can never loop the intro on every open — the
      * table simply starts quiet, and turns fail diegetically as usual.
+     * While the intro is still on its way, the blur gate stays raised so
+     * the table opens on a blurred board and the DM speaking first is
+     * what unlocks it.
      */
     private suspend fun maybePlayCampaignIntro() {
         val app = getApplication<Application>()
         if (OnboardingStore.hasCampaignIntro(app, sessionId)) return
         OnboardingStore.markCampaignIntro(app, sessionId)
-        val session = database.sessionDao().getById(sessionId) ?: return
+        _awaitingFirstWord.value = true
+        val session = database.sessionDao().getById(sessionId)
+        if (session == null) {
+            // Unreadable session: nothing to say — lift the gate rather
+            // than blur a table that will never hear the DM.
+            _awaitingFirstWord.value = false
+            return
+        }
         val story = database.storyDao().getById(session.storyId)
         // backstory first, setting as fallback; campaignIntroText skips the
         // hook entirely when both end up blank.
@@ -468,6 +519,12 @@ class PlayTableViewModel(
             .combine(_showFirstTurnBanner) { state, show ->
                 state.copy(showFirstTurnBanner = show)
             }
+            .combine(_dmBusy) { state, busy ->
+                state.copy(dmBusy = busy)
+            }
+            .combine(_awaitingFirstWord) { state, awaiting ->
+                state.copy(awaitingFirstWord = awaiting)
+            }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5_000),
@@ -597,12 +654,21 @@ class PlayTableViewModel(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
+            // While the voice is fetched/synthesized the DM spinner is up;
+            // the first spoken word (audioPlayer.play) lowers it.
+            _dmBusy.value = true
             val wav = narrationCache.load(SarvamConfig.NARRATOR_SPEAKER, trimmed)
-                ?: synthesize(trimmed) ?: return@launch
+                ?: synthesize(trimmed)
+            if (wav == null) {
+                _dmBusy.value = false
+                _awaitingFirstWord.value = false
+                return@launch
+            }
             val clipId = ++clipCounter
             _activeNarration.value = ActiveNarration(clipId, trimmed, turnNumber)
             narrationCache.store(SarvamConfig.NARRATOR_SPEAKER, trimmed, wav)
             audioPlayer.play(clipId, wav)
+            _dmBusy.value = false
         }
     }
 
@@ -657,6 +723,9 @@ class PlayTableViewModel(
         // A new turn begins: the previous round's retained roll dies with it.
         _lastRoll.value = null
         _phase.value = TurnPhase.Processing
+        // The DM spinner rides on the narration-synthesis window — raised
+        // when the verdict arrives (onSpoken) and lowered the moment the
+        // first spoken word lands (WavAudioPlayer.onFirstWord).
         when (val result = AppGraph.turnOrchestrator.runTurn(input)) {
             is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
 
@@ -728,6 +797,7 @@ class PlayTableViewModel(
             )
         }
         _phase.value = TurnPhase.Processing
+        _dmBusy.value = true
         viewModelScope.launch {
             when (val result = AppGraph.turnOrchestrator.resolveRoll(phase.challengeId, dice)) {
                 is TurnResult.Reprompt -> _phase.value = TurnPhase.Reprompt(result.message)
@@ -743,6 +813,9 @@ class PlayTableViewModel(
         // the text is already on the board. The audio is cached, so replaying
         // this line later ("echoes of the road") costs zero API calls.
         result.audio?.let { audio ->
+            // The verdict has landed and the voice is on its way — the DM
+            // spinner rises now, until the first spoken word.
+            _dmBusy.value = true
             val clipId = ++clipCounter
             _activeNarration.value = ActiveNarration(clipId, result.narration, result.turnNumber)
             audioPlayer.play(clipId, audio)

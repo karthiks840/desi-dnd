@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -255,12 +256,17 @@ fun PlayTableScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 12.dp)
-                // Global scroll: one big scrollable page, so a long
-                // narration or a tall focus panel can never strand the
-                // player cards or the tabs off-screen again.
-                .verticalScroll(rememberScrollState()),
+                .padding(horizontal = 12.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    // Global scroll: one big scrollable page, so a long
+                    // narration or a tall focus panel can never strand the
+                    // player cards or the tabs off-screen again.
+                    .verticalScroll(rememberScrollState()),
+            ) {
             // Debug-only failure journal: the swallowed Sarvam/Gemini
             // failures the table never shows, plus both image caches'
             // on-disk footprint.
@@ -366,12 +372,39 @@ fun PlayTableScreen(
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Spacer(Modifier.height(24.dp))
+            }
 
-            // --------------------------------------------- BOTTOM zone
-            // No weight: the page scrolls as a whole now, so the panel
-            // simply takes the height its content needs.
-            FocusPanel(state = state, modifier = Modifier.fillMaxWidth())
+            // Session-start blur gate: while the campaign intro is still on
+            // its way, everything below the DM narration is blurred — the
+            // DM speaks first, and the very first spoken word lifts the
+            // gate (see PlayTableViewModel.onFirstNarrationWord).
+            if (state.awaitingFirstWord) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .blur(22.dp)
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "The Sutradhar speaks first…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "The rest of the table unlocks when the tale begins.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -427,17 +460,33 @@ private fun NarrationZone(
             ) {
                 // The Sutradhar speaks from here: his face lives with the
                 // table — the mouth moves with the real narration audio,
-                // the expression follows the turn.
+                // the expression follows the turn. Bigger now, so the
+                // little "thinking" spinner perched on his shoulder reads.
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    DmFace(
-                        phase = state.phase,
-                        speaking = state.narrationPlayback != null,
-                        mouthAmplitude = state.narrationPlayback?.mouthAmplitude ?: 0f,
-                        size = 60.dp,
-                    )
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        DmFace(
+                            phase = state.phase,
+                            speaking = state.narrationPlayback != null,
+                            mouthAmplitude = state.narrationPlayback?.mouthAmplitude ?: 0f,
+                            size = 76.dp,
+                        )
+                        // The DM is thinking / his voice is on its way:
+                        // a small loading spinner at the top-right of the
+                        // face, raised the moment the turn pipeline starts
+                        // and lowered the instant the first word is heard.
+                        if (state.dmBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .padding(2.dp)
+                                    .size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     Text(
                         "Sutradhar",
                         style = MaterialTheme.typography.labelSmall,
